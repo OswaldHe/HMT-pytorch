@@ -98,27 +98,43 @@ def run(args):
             d = json.loads(line)
             done.add((d["task"], d["L"], d["idx"]))
     model = EvalModel(spec)
-    t0 = time.time()
-    n = 0
+    todo = [d for d in mine if (d["task"], d["L"], d["idx"]) not in done]
+    hmt_mode = spec.get("mode") == "hmt"
+    batches, cur, cur_tok = [], [], 0
+    for d in todo:
+        est = min(d["L"], 8192) if hmt_mode else min(d["L"], spec.get("max_len") or d["L"])
+        if cur and (len(cur) >= args.max_bs or cur_tok + est > args.batch_tokens):
+            batches.append(cur)
+            cur, cur_tok = [], 0
+        cur.append(d)
+        cur_tok += est
+    if cur:
+        batches.append(cur)
+    t0, n = time.time(), 0
     with open(out_f, "a") as fh:
-        for d in mine:
-            key = (d["task"], d["L"], d["idx"])
-            if key in done:
-                continue
+        for bt in batches:
             ts = time.time()
             try:
-                pred, nin = model.generate(d["input"], TOKENS_TO_GENERATE)
-                err = None
-            except torch.OutOfMemoryError as e:
+                res = model.generate_batch([d["input"] for d in bt], TOKENS_TO_GENERATE)
+                errs = [None] * len(bt)
+            except torch.OutOfMemoryError:
                 torch.cuda.empty_cache()
-                pred, nin, err = "", -1, "OOM"
-            fh.write(json.dumps({"task": d["task"], "L": d["L"], "idx": d["idx"], "pred": pred,
-                                 "outputs": d["outputs"], "n_in": nin, "sec": round(time.time() - ts, 2),
-                                 "err": err}) + "\n")
+                res, errs = [], []
+                for d in bt:
+                    try:
+                        res.append(model.generate(d["input"], TOKENS_TO_GENERATE))
+                        errs.append(None)
+                    except torch.OutOfMemoryError:
+                        torch.cuda.empty_cache()
+                        res.append(("", -1))
+                        errs.append("OOM")
+            dt = (time.time() - ts) / len(bt)
+            for d, (pred, nin), err in zip(bt, res, errs):
+                fh.write(json.dumps({"task": d["task"], "L": d["L"], "idx": d["idx"], "pred": pred,
+                                     "outputs": d["outputs"], "n_in": nin, "sec": round(dt, 2), "err": err}) + "\n")
             fh.flush()
-            n += 1
-            if n % 20 == 0:
-                print(f"[rank {args.rank}] {n}/{len(mine) - len(done)} done, {time.time() - t0:.0f}s", flush=True)
+            n += len(bt)
+            print(f"[rank {args.rank}] {n}/{len(todo)} done, {time.time() - t0:.0f}s", flush=True)
     print(f"[rank {args.rank}] finished {n} in {time.time() - t0:.0f}s", flush=True)
 
 
@@ -165,6 +181,8 @@ def main():
     p.add_argument("--out", default=None)
     p.add_argument("--rank", type=int, default=0)
     p.add_argument("--world", type=int, default=1)
+    p.add_argument("--max_bs", type=int, default=16)
+    p.add_argument("--batch_tokens", type=int, default=160000)
     args = p.parse_args()
     {"prepare": prepare, "run": run, "score": score}[args.cmd](args)
 

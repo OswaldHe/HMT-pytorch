@@ -1,4 +1,4 @@
-"""Hierarchical Memory Transformer (HMT, arXiv:2405.06067) -- clean, GPU-resident re-implementation.
+"""Hierarchical Memory Transformer (HMT, arXiv:2405.06067) -- clean, GPU-resident re-implementation + v2 extensions.
 
 Per segment n (segment length L, k sensory tokens, m memory tokens):
   1. representation extraction  S_n = BBM([T || H_n[0:j] || T])[-1]          (j = summary_frac * L)
@@ -9,17 +9,21 @@ Segments are right-aligned over the prompt so that the question always sits in t
 (SFT samples) are appended to the final segment, exactly as at generation time.
 
 v2 options (all off == the paper's algorithm):
-  mem_norm      : RMS-normalise memory embeddings back to the embedding scale before re-injection
-  num_mem > 1   : multi-token memory (recall works at segment granularity, values are m-token blocks)
-  query_full    : summary query reads the whole segment instead of its first half
-  carry_state   : carry recurrent (SSM / linear-attention) state across segments (hybrid / SSM backbones)
-  recall_raw_topk / raw_* : hierarchical *episodic* recall -- the raw tokens of the top-k recalled past
-                  segments are re-read in the final (query) segment (see hmt2/README.md)
+  mem_norm       : RMS-normalise memory embeddings back to the embedding scale before re-injection
+  num_mem > 1    : multi-token memory (recall works at segment granularity, values are m-token blocks)
+  query_full     : the final (query) segment's summary reads the whole segment (it contains the question)
+  carry_state    : carry recurrent (linear-attention / SSM) state across segments (hmt2/state.py)
+  episodic_topk  : episodic recall.  Every past token t gets a key k_t = E_k h_t (h_t its hidden state from the
+                   memory-cell pass).  The query segment's summary gives q = E_q S.  Past chunks of `episodic_chunk`
+                   tokens are scored by max_t q.k_t and the raw tokens of the top-k chunks are re-read in the query
+                   segment: [P || sep c_1 || ... || sep c_k || sensory || H_n].  Trained with a supervised retrieval
+                   loss on samples with known evidence (synthetic) and scheduled teacher forcing of the evidence chunk.
 """
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, asdict, field
+import random
+from dataclasses import dataclass, asdict
 
 import torch
 import torch.nn as nn
@@ -41,9 +45,12 @@ class HMTConfig:
     mem_norm: bool = False
     query_full: bool = False
     carry_state: bool = False
-    recall_raw_topk: int = 0     # number of raw past segments re-read at the query segment
-    raw_chunk: int = 0           # granularity of raw recall units (0 -> segment_len)
-    raw_loss_weight: float = 0.0 # weight of the auxiliary recall (retrieval) loss when supervision is available
+    episodic_topk: int = 0
+    episodic_chunk: int = 128
+    episodic_dim: int = 256
+    episodic_tf: float = 0.5     # teacher-forcing probability of the evidence chunk (training only)
+    episodic_loss: float = 1.0   # weight of the supervised retrieval loss
+    recall_loss: float = 0.0     # weight of a supervised loss on the soft (segment-level) recall
 
     def to_dict(self):
         return asdict(self)
@@ -77,7 +84,6 @@ def _ce_chunk(h, w, y):
 
 
 def chunked_ce(hidden, labels, weight, chunk=4096):
-    """hidden [N, d] already aligned with labels [N] (labels==-100 ignored). Returns (sum_loss, n_tok, n_correct)."""
     mask = labels != -100
     h = hidden[mask]
     y = labels[mask]
@@ -124,11 +130,17 @@ class HMT(nn.Module):
             self.wk = nn.Linear(d, dh, bias=False)
         if cfg.mem_norm:
             self.mem_scale = nn.Parameter(torch.full((d,), std))
+        if cfg.episodic_topk > 0:
+            assert cfg.recall, "episodic recall uses the summary query"
+            de = cfg.episodic_dim
+            self.eq = nn.Linear(d, de, bias=False)
+            self.ek = nn.Linear(d, de, bias=False)
+            self.ep_sep = nn.Parameter(torch.randn(1, d) * std)
+            self.ep_logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
+        self.carrier = None
         if cfg.carry_state:
             from hmt2.state import StateCarrier
             self.carrier = StateCarrier(backbone)
-        else:
-            self.carrier = None
 
     # ------------------------------------------------------------------
     def hmt_parameters(self):
@@ -142,33 +154,39 @@ class HMT(nn.Module):
             return F.rms_norm(P.float(), (self.d,)).to(P.dtype) * self.mem_scale.to(P.dtype)
         return P
 
-    def summarize(self, emb, bounds):
-        """Batched representation extraction for the given segments.  Returns [B, n, d]."""
+    def summarize(self, emb, bounds, j):
+        """Batched representation extraction over the first j tokens of each segment.  Returns [B, n, d]."""
         B = emb.shape[0]
-        L = self.cfg.segment_len
-        if self.cfg.query_full:
-            j = L
-        else:
-            j = max(1, int(round(L * self.cfg.summary_frac)))
         xs = []
         for (s, e) in bounds:
             jj = min(j, e - s)
             x = emb[:, s:s + jj]
-            if jj < j:  # left pad with copies of the prompt (rare: only for very short segments)
+            if jj < j:
                 x = torch.cat([x.new_zeros(B, j - jj, x.shape[-1]), x], 1)
             xs.append(x)
         x = torch.stack(xs, 1).reshape(B * len(bounds), j, -1)
         T = self.sum_prompt.to(x.dtype).expand(x.shape[0], 1, -1)
-        inp = torch.cat([T, x, T], 1)
-        if self.carrier is not None:
-            with self.carrier.disabled():
-                h, _ = self.bb.hidden(inputs_embeds=inp)
-        else:
-            h, _ = self.bb.hidden(inputs_embeds=inp)
+        h, _ = self.bb.hidden(inputs_embeds=torch.cat([T, x, T], 1))
         return h[:, -1].reshape(B, len(bounds), -1)
 
+    def summaries(self, emb, bounds, mb=16):
+        """Queries for segments 1..n-1 (index i-1).  The final segment optionally uses the full segment."""
+        cfg = self.cfg
+        n = len(bounds)
+        if not cfg.recall or n < 2:
+            return None
+        L = cfg.segment_len
+        j_half = max(1, int(round(L * cfg.summary_frac)))
+        mids = bounds[1:-1] if cfg.query_full else bounds[1:]
+        out = []
+        for a in range(0, len(mids), mb):
+            out.append(self.summarize(emb, mids[a:a + mb], j_half))
+        if cfg.query_full:
+            s, e = bounds[-1]
+            out.append(self.summarize(emb, [bounds[-1]], min(L, e - s)))
+        return torch.cat(out, 1)
+
     def recall_scores(self, S, cache):
-        """S [B,d]; cache list of [B,m,d] -> logits [B,N]"""
         K = torch.stack([c.mean(1) for c in cache], 1)  # [B,N,d]
         q = self.wq(S.to(self.wq.weight.dtype))
         k = self.wk(K.to(self.wk.weight.dtype))
@@ -182,6 +200,45 @@ class HMT(nn.Module):
         return P, logits
 
     # ------------------------------------------------------------------
+    def episodic(self, emb, S_last, keys, s_last, evidence=None):
+        """keys: [B, s_last, de] token keys of all past tokens.  Returns (raw_prefix, aux, loss)."""
+        cfg = self.cfg
+        B = emb.shape[0]
+        c = cfg.episodic_chunk
+        n_ch = (s_last + c - 1) // c
+        q = F.normalize(self.eq(S_last.to(self.eq.weight.dtype)).float(), dim=-1)  # [B,de]
+        kn = F.normalize(keys.float(), dim=-1)
+        sc = torch.einsum("be,bte->bt", q, kn) * self.ep_logit_scale.exp().clamp(max=100.0)
+        pad = n_ch * c - s_last
+        if pad:
+            sc = F.pad(sc, (0, pad), value=float("-inf"))
+        ch = sc.view(B, n_ch, c).max(-1).values  # [B, n_ch]
+        aux, loss = {}, None
+        tgt = []
+        if evidence is not None:
+            tgt = sorted(set(int(p) // c for p in evidence if 0 <= int(p) < s_last))
+            if tgt:
+                lp = ch.log_softmax(-1)
+                loss = -lp[0, tgt].mean()
+                aux["ep_loss"] = loss.detach()
+        k = min(cfg.episodic_topk, n_ch)
+        top = ch[0].topk(k).indices.tolist()
+        if tgt:
+            aux["ep_hit"] = torch.tensor(float(all(t in top for t in tgt)), device=emb.device)
+            if self.training and random.random() < cfg.episodic_tf:
+                for t in tgt:
+                    if t not in top:
+                        top = top[:-1] if len(top) >= k else top
+                        top = [t] + top
+        top = sorted(set(top))
+        sep = self.ep_sep.to(emb.dtype)[None].expand(B, 1, -1)
+        pieces = []
+        for t in top:
+            pieces += [sep, emb[:, t * c:min((t + 1) * c, s_last)]]
+        aux["ep_chunks"] = top
+        return torch.cat(pieces, 1), aux, loss
+
+    # ------------------------------------------------------------------
     def _segment_inputs(self, emb, bounds, i, P, raw_prefix=None, trailing=True):
         cfg = self.cfg
         s, e = bounds[i]
@@ -193,8 +250,7 @@ class HMT(nn.Module):
         if raw_prefix is not None:
             parts.append(raw_prefix)
             n_raw = raw_prefix.shape[1]
-        k = cfg.num_sensory if i > 0 else 0
-        k = min(k, s)
+        k = min(cfg.num_sensory if i > 0 else 0, s)
         if k > 0:
             parts.append(emb[:, s - k:s])
         parts.append(emb[:, s:e])
@@ -203,123 +259,77 @@ class HMT(nn.Module):
         pre = (cfg.num_mem if cfg.num_mem > 0 else 0) + n_raw + k
         return torch.cat(parts, 1), pre
 
-    def forward(self, input_ids, labels, prompt_len=None, recall_target=None):
-        """input_ids/labels [B,T] (B samples must share the segmentation).  recall_target: optional [B] index of the
-        past segment that holds the evidence for the final answer (synthetic tasks) -> auxiliary recall loss."""
+    def _memory_for(self, i, B, emb, S, cache):
+        cfg = self.cfg
+        if i == 0 or cfg.num_mem <= 0 or not cache:
+            return self.mem_init.to(emb.dtype)[None].expand(B, -1, -1), None
+        if cfg.recall:
+            return self.recall(S[:, i - 1], cache)
+        return cache[-1], None
+
+    def _run(self, emb, bounds, evidence=None, rec_target=None, final=True):
+        """Shared segment loop.  final=True processes the final segment (training); otherwise returns its input."""
+        cfg = self.cfg
+        B = emb.shape[0]
+        n_seg = len(bounds)
+        m = max(cfg.num_mem, 1)
+        S = self.summaries(emb, bounds)
+        if self.carrier is not None:
+            self.carrier.reset()
+        cache, hid, keys = [], [], []
+        aux, extra_loss = {}, []
+        for i, (s, e) in enumerate(bounds):
+            last = i == n_seg - 1
+            P, rlogits = self._memory_for(i, B, emb, S, cache)
+            if last and rlogits is not None and rec_target is not None and 0 <= rec_target < rlogits.shape[1]:
+                rl = F.cross_entropy(rlogits, torch.tensor([rec_target], device=emb.device))
+                aux["recall_loss"] = rl.detach()
+                aux["recall_acc"] = (rlogits.argmax(-1) == rec_target).float().mean().detach()
+                if cfg.recall_loss > 0:
+                    extra_loss.append(cfg.recall_loss * rl)
+            raw_prefix = None
+            if last and cfg.episodic_topk > 0 and i > 0:
+                raw_prefix, ep_aux, ep_loss = self.episodic(emb, S[:, -1], torch.cat(keys, 1), s, evidence)
+                aux.update(ep_aux)
+                if ep_loss is not None and self.training and cfg.episodic_loss > 0:
+                    extra_loss.append(cfg.episodic_loss * ep_loss)
+            if last and not final:
+                inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=False)
+                return inp, aux
+            inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
+            h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw())
+            hs = h[:, pre:pre + (e - s)]
+            hid.append(hs)
+            if not last:
+                if cfg.num_mem > 0:
+                    cache.append(h[:, -m:])
+                    if len(cache) > cfg.recall_cache:
+                        cache.pop(0)
+                if cfg.episodic_topk > 0:
+                    keys.append(self.ek(hs.to(self.ek.weight.dtype)))
+                if self.carrier is not None:
+                    self.carrier.advance()
+        return torch.cat(hid, 1), aux, extra_loss
+
+    def forward(self, input_ids, labels, prompt_len=None, evidence=None, rec_target=None):
         cfg = self.cfg
         B, T = input_ids.shape
         bounds = segment_bounds(T, prompt_len if prompt_len is not None else T, cfg.segment_len, cfg.min_first_seg)
-        n_seg = len(bounds)
         emb = self.bb.embed(input_ids)
-        m = max(cfg.num_mem, 1)
-        S = None
-        if cfg.recall and n_seg > 1:
-            S = self.summarize(emb, bounds[1:])
-        if self.carrier is not None:
-            self.carrier.reset()
-        cache, hid = [], []
-        aux = {}
-        last_logits = None
-        for i, (s, e) in enumerate(bounds):
-            if i == 0 or (not cfg.recall and cfg.num_mem > 0 and not cache):
-                P = self.mem_init.to(emb.dtype)[None].expand(B, -1, -1)
-            elif cfg.recall:
-                P, last_logits = self.recall(S[:, i - 1], cache)
-            else:
-                P = cache[-1]
-            raw_prefix = None
-            if cfg.recall_raw_topk > 0 and i == n_seg - 1 and i > 0:
-                raw_prefix, aux = self._raw_recall(emb, bounds, i, S, cache, last_logits, recall_target)
-            last = i == n_seg - 1
-            inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
-            h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw())
-            hid.append(h[:, pre:pre + (e - s)])
-            if not last and cfg.num_mem > 0:
-                M = h[:, -m:]
-                cache.append(M)
-                if len(cache) > cfg.recall_cache:
-                    cache.pop(0)
-            if self.carrier is not None and not last:
-                self.carrier.advance()
-        H = torch.cat(hid, 1)
+        H, aux, extra = self._run(emb, bounds, evidence, rec_target)
         loss, ntok, ncor = shifted_lm_loss(H, labels, self.bb.lm_head.weight)
-        out = {"lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": n_seg}
-        if cfg.recall and recall_target is not None and last_logits is not None and n_seg > 1:
-            # supervised recall of the evidence segment (only when the target is a cached segment)
-            valid = (recall_target >= 0) & (recall_target < last_logits.shape[1])
-            if valid.any():
-                rl = F.cross_entropy(last_logits[valid], recall_target[valid])
-                out["recall_loss"] = rl.detach()
-                out["recall_acc"] = (last_logits[valid].argmax(-1) == recall_target[valid]).float().mean().detach()
-                if cfg.raw_loss_weight > 0:
-                    loss = loss + cfg.raw_loss_weight * rl
-        out.update({k: v for k, v in aux.items()})
+        out = {"lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": len(bounds)}
+        for x in extra:
+            loss = loss + x
+        out.update({k: v for k, v in aux.items() if k != "ep_chunks"})
         out["loss"] = loss
         return out
 
-    # ------------------------------------------------------------------
-    def _raw_recall(self, emb, bounds, i, S, cache, logits, recall_target=None):
-        """Episodic recall: pick the top-k past segments by recall score and re-read their raw tokens."""
-        cfg = self.cfg
-        n_cached = len(cache)
-        offset = i - n_cached  # cache[j] belongs to segment offset + j
-        if logits is None:
-            logits = self.recall_scores(S[:, i - 1], cache)
-        k = min(cfg.recall_raw_topk, n_cached)
-        top = logits.topk(k, dim=-1).indices  # [B,k]
-        if self.training and recall_target is not None:
-            # teacher forcing of the evidence segment during training (scheduled by the trainer if desired)
-            pass
-        segs = sorted(set((offset + top[0]).tolist()))
-        segs = [sg for sg in segs if sg < i]
-        pieces = [emb[:, bounds[sg][0]:bounds[sg][1]] for sg in segs]
-        raw = torch.cat(pieces, 1) if pieces else None
-        return raw, {"raw_segs": segs}
-
-    # ------------------------------------------------------------------
     @torch.no_grad()
     def prefill(self, input_ids):
-        """Run all but the last segment; return the state needed to process the final segment + decode."""
+        """Process all but the last segment; return the final segment's input embeddings for decoding."""
         cfg = self.cfg
         B, T = input_ids.shape
         bounds = segment_bounds(T, T, cfg.segment_len, cfg.min_first_seg)
-        n_seg = len(bounds)
         emb = self.bb.embed(input_ids)
-        m = max(cfg.num_mem, 1)
-        if self.carrier is not None:
-            self.carrier.reset()
-        cache = []
-        S_all = None
-        if cfg.recall and n_seg > 1:
-            # summaries in mini-batches to bound memory at very long contexts
-            S_list = []
-            for a in range(1, n_seg, 16):
-                S_list.append(self.summarize(emb, bounds[a:min(n_seg, a + 16)]))
-            S_all = torch.cat(S_list, 1)
-        last_logits = None
-        for i in range(n_seg - 1):
-            if i == 0:
-                P = self.mem_init.to(emb.dtype)[None].expand(B, -1, -1)
-            elif cfg.recall:
-                P, last_logits = self.recall(S_all[:, i - 1], cache)
-            else:
-                P = cache[-1]
-            inp, pre = self._segment_inputs(emb, bounds, i, P)
-            h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw())
-            cache.append(h[:, -m:])
-            if len(cache) > cfg.recall_cache:
-                cache.pop(0)
-            if self.carrier is not None:
-                self.carrier.advance()
-        i = n_seg - 1
-        if i == 0:
-            P = self.mem_init.to(emb.dtype)[None].expand(B, -1, -1)
-        elif cfg.recall:
-            P, last_logits = self.recall(S_all[:, i - 1], cache)
-        else:
-            P = cache[-1]
-        raw_prefix, aux = None, {}
-        if cfg.recall_raw_topk > 0 and i > 0:
-            raw_prefix, aux = self._raw_recall(emb, bounds, i, S_all, cache, last_logits)
-        inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=False)
-        return inp, aux
+        return self._run(emb, bounds, final=False)

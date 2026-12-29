@@ -32,6 +32,101 @@ def greedy_generate(bb, max_new_tokens, input_ids=None, inputs_embeds=None, eos_
     return out
 
 
+def _merge_hf_caches(caches, lens):
+    """Merge B=1 transformers DynamicCaches (attention KV left-padded to the max length, recurrent states stacked)."""
+    import copy
+    import torch.nn.functional as F
+    Tm = max(lens)
+    base = caches[0]
+    merged = copy.copy(base)
+    layers = []
+    for li, L0 in enumerate(base.layers):
+        Ls = [c.layers[li] for c in caches]
+        L = copy.copy(L0)
+        if hasattr(L0, "recurrent_states"):
+            L.conv_states = {k: torch.cat([x.conv_states[k] for x in Ls], 0) for k in L0.conv_states}
+            L.recurrent_states = {k: torch.cat([x.recurrent_states[k] for x in Ls], 0) for k in L0.recurrent_states}
+            for a in ("is_conv_states_initialized", "is_recurrent_states_initialized", "has_previous_state"):
+                if hasattr(L0, a):
+                    setattr(L, a, dict(getattr(L0, a)))
+            if torch.is_tensor(getattr(L0, "cumulative_length_linear", None)):
+                L.cumulative_length_linear = L0.cumulative_length_linear.clone()
+        elif hasattr(L0, "keys") and torch.is_tensor(L0.keys):
+            L.keys = torch.cat([F.pad(x.keys, (0, 0, Tm - n, 0)) for x, n in zip(Ls, lens)], 0)
+            L.values = torch.cat([F.pad(x.values, (0, 0, Tm - n, 0)) for x, n in zip(Ls, lens)], 0)
+        else:
+            raise NotImplementedError(type(L0))
+        layers.append(L)
+    merged.layers = layers
+    return merged
+
+
+@torch.no_grad()
+def greedy_generate_batch(bb, max_new_tokens, seqs, is_embeds, pad_id, eos_ids=(), stop_ids=()):
+    """Per-sample prefill (fast un-padded attention), then batched decoding over merged caches.
+    seqs: list of 1-D id lists or [T_i, d] embedding tensors."""
+    from transformers.cache_utils import DynamicCache
+    B = len(seqs)
+    dev = bb.embed_tokens.weight.device
+    caches, firsts, lens = [], [], []
+    for x in seqs:
+        if is_embeds:
+            h, pkv = bb.hidden(inputs_embeds=x[None].to(dev), use_cache=True)
+            lens.append(x.shape[0])
+        else:
+            h, pkv = bb.hidden(input_ids=torch.tensor([x], device=dev), use_cache=True)
+            lens.append(len(x))
+        caches.append(pkv)
+        firsts.append(bb.logits(h[:, -1]).argmax(-1))
+    if B == 1 or not isinstance(caches[0], DynamicCache):
+        outs = []
+        for b in range(B):  # sequential fallback
+            outs.append(_decode_one(bb, max_new_tokens, caches[b], firsts[b], eos_ids, stop_ids))
+        return outs
+    pkv = _merge_hf_caches(caches, lens)
+    del caches
+    Tm = max(lens)
+    mask = torch.zeros(B, Tm, dtype=torch.long, device=dev)
+    for b, n in enumerate(lens):
+        mask[b, Tm - n:] = 1
+    pos = torch.tensor(lens, device=dev)
+    nxt = torch.cat(firsts)
+    outs = [[] for _ in range(B)]
+    done = [False] * B
+    for _ in range(max_new_tokens):
+        for b, t in enumerate(nxt.tolist()):
+            if done[b]:
+                continue
+            if t in eos_ids:
+                done[b] = True
+                continue
+            outs[b].append(t)
+            if t in stop_ids:
+                done[b] = True
+        if all(done):
+            break
+        mask = torch.cat([mask, mask.new_ones(B, 1)], 1)
+        h, pkv = bb.hidden(input_ids=nxt[:, None], attention_mask=mask, position_ids=pos[:, None],
+                           past_key_values=pkv, use_cache=True)
+        pos = pos + 1
+        nxt = bb.logits(h[:, -1]).argmax(-1)
+    return outs
+
+
+def _decode_one(bb, max_new_tokens, pkv, nxt, eos_ids, stop_ids):
+    out = []
+    for _ in range(max_new_tokens):
+        tok = int(nxt.item())
+        if tok in eos_ids:
+            break
+        out.append(tok)
+        if tok in stop_ids:
+            break
+        h, pkv = bb.hidden(input_ids=nxt[:, None], past_key_values=pkv, use_cache=True)
+        nxt = bb.logits(h[:, -1]).argmax(-1)
+    return out
+
+
 def middle_truncate(ids, max_len):
     if max_len is None or len(ids) <= max_len:
         return ids
@@ -49,7 +144,9 @@ class EvalModel:
             meta = json.load(open(os.path.join(ckpt, "meta.json")))
             backbone = meta["backbone"]
             if meta.get("hmt") is not None:
-                hmt_cfg = HMTConfig(**meta["hmt"])
+                from dataclasses import fields as _f
+                known = {f.name for f in _f(HMTConfig)}
+                hmt_cfg = HMTConfig(**{k: v for k, v in meta["hmt"].items() if k in known})
         else:
             backbone = spec["backbone"]
         if self.mode == "hmt" and hmt_cfg is None:
@@ -93,6 +190,22 @@ class EvalModel:
         x = torch.tensor([ids], device=self.device)
         inp, _ = self.model.prefill(x)
         return greedy_generate(self.bb, max_new_tokens, inputs_embeds=inp, eos_ids=self.eos_ids, stop_ids=stop_ids)
+
+    @torch.no_grad()
+    def generate_batch(self, texts, max_new_tokens, stop_ids=()):
+        """Batched generation; returns [(text, n_input_tokens)]."""
+        ids_list = [self.encode(t) for t in texts]
+        pad = self.tok.pad_token_id if self.tok.pad_token_id is not None else 0
+        if self.mode in ("base", "trunc"):
+            seqs = [middle_truncate(ids, self.spec.get("max_len")) for ids in ids_list]
+            outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, False, pad, self.eos_ids, stop_ids)
+        else:
+            seqs = []
+            for ids in ids_list:
+                inp, _ = self.model.prefill(torch.tensor([ids], device=self.device))
+                seqs.append(inp[0])
+            outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, True, pad, self.eos_ids, stop_ids)
+        return [(self.tok.decode(o, skip_special_tokens=True), len(ids)) for o, ids in zip(outs, ids_list)]
 
     def generate(self, text, max_new_tokens, stop_ids=()):
         ids = self.encode(text)

@@ -57,26 +57,50 @@ def run(args):
             d = json.loads(line)
             done.add((d["task"], d["idx"]))
     nl = model.tok.encode("\n", add_special_tokens=False)[-1]
+    todo = [(t, r) for t, r in mine if (t, r["_idx"]) not in done]
+    todo.sort(key=lambda x: (x[0], -len(x[1]["context"])))
+    batches, cur, cur_tok = [], [], 0
+    hmt_mode = spec.get("mode") == "hmt"
+    for t, r in todo:
+        est = len(prompts[t].format(**r)) // 3 + maxlen[t]
+        if hmt_mode:
+            est = min(est, 8192)
+        elif spec.get("max_len"):
+            est = min(est, spec["max_len"] + maxlen[t])
+        if cur and (cur[0][0] != t or len(cur) >= args.max_bs or cur_tok + est > args.batch_tokens):
+            batches.append(cur)
+            cur, cur_tok = [], 0
+        cur.append((t, r))
+        cur_tok += est
+    if cur:
+        batches.append(cur)
     t0, n = time.time(), 0
     with open(out_f, "a") as fh:
-        for t, r in mine:
-            if (t, r["_idx"]) in done:
-                continue
-            prompt = prompts[t].format(**r)
+        for bt in batches:
+            t = bt[0][0]
             ts = time.time()
+            texts = [prompts[t].format(**r) for _, r in bt]
             try:
-                pred, nin = model.generate(prompt, maxlen[t], stop_ids=(nl,) if t == "samsum" else ())
+                res = model.generate_batch(texts, maxlen[t], stop_ids=(nl,) if t == "samsum" else ())
                 err = None
             except torch.OutOfMemoryError:
                 torch.cuda.empty_cache()
-                pred, nin, err = "", -1, "OOM"
-            fh.write(json.dumps({"task": t, "idx": r["_idx"], "pred": pred, "answers": r["answers"],
-                                 "all_classes": r["all_classes"], "length": r["length"], "n_in": nin,
-                                 "sec": round(time.time() - ts, 2), "err": err}, ensure_ascii=False) + "\n")
+                res = []
+                for x in texts:  # fall back to one-by-one
+                    try:
+                        res.append(model.generate(x, maxlen[t], stop_ids=(nl,) if t == "samsum" else ()))
+                    except torch.OutOfMemoryError:
+                        torch.cuda.empty_cache()
+                        res.append(("", -1))
+                err = "OOM-batch"
+            dt = (time.time() - ts) / len(bt)
+            for (_, r), (pred, nin) in zip(bt, res):
+                fh.write(json.dumps({"task": t, "idx": r["_idx"], "pred": pred, "answers": r["answers"],
+                                     "all_classes": r["all_classes"], "length": r["length"], "n_in": nin,
+                                     "sec": round(dt, 2), "err": err if nin < 0 else None}, ensure_ascii=False) + "\n")
             fh.flush()
-            n += 1
-            if n % 25 == 0:
-                print(f"[rank {args.rank}] {n}/{len(mine) - len(done)} {time.time() - t0:.0f}s", flush=True)
+            n += len(bt)
+            print(f"[rank {args.rank}] {n}/{len(todo)} {time.time() - t0:.0f}s", flush=True)
     print(f"[rank {args.rank}] finished {n} in {time.time() - t0:.0f}s", flush=True)
 
 
@@ -134,6 +158,8 @@ def main():
     p.add_argument("--out", default=None)
     p.add_argument("--rank", type=int, default=0)
     p.add_argument("--world", type=int, default=1)
+    p.add_argument("--max_bs", type=int, default=16)
+    p.add_argument("--batch_tokens", type=int, default=160000)
     args = p.parse_args()
     {"run": run, "score": score}[args.cmd](args)
 

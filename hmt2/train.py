@@ -50,6 +50,7 @@ def parse():
     p.add_argument("--init_ckpt", default=None, help="initialise (backbone and/or HMT params) from a checkpoint")
     p.add_argument("--stage1_steps", type=int, default=0, help="HMT paper stage 1: first N steps with <=2 segments, no recall")
     p.add_argument("--save_every", type=int, default=0)
+    p.add_argument("--val_limit", type=int, default=0, help="cap samples per validation set (0 = all)")
     for f in fields(HMTConfig):
         p.add_argument(f"--hmt.{f.name}", dest=f"hmt__{f.name}", type=type(f.default) if not isinstance(f.default, bool) else (lambda s: s.lower() in ("1", "true", "yes")), default=f.default)
     return p.parse_args()
@@ -107,20 +108,19 @@ def forward_sample(model, s, args, cfg, device, stage1=False):
     ids, labels = make_labels(s, device)
     if args.mode == "base":
         return model(ids, labels)
+    P = s["prompt_len"] if s["type"] != "pg19" else ids.shape[1]
+    ev = list(s["evidence"]) if s.get("evidence") else None
     if stage1:
-        # paper stage 1: 2 segments, no recall -> truncate to the last 2*L tokens
+        # paper stage 1: 2 segments, no recall -> keep the last 2*L tokens
         keep = 2 * cfg.segment_len
         if ids.shape[1] > keep:
             cut = ids.shape[1] - keep
             ids, labels = ids[:, cut:], labels[:, cut:]
-            P = max(1, s["prompt_len"] - cut) if s["type"] != "pg19" else ids.shape[1]
-        else:
-            P = s["prompt_len"] if s["type"] != "pg19" else ids.shape[1]
-        return model(ids, labels, prompt_len=P)
+            P = max(1, P - cut)
+            ev = [e - cut for e in ev if e >= cut] if ev else None
+        return model(ids, labels, prompt_len=P, evidence=ev or None)
     rt = recall_target(s, cfg)
-    rt = None if rt is None else torch.tensor([rt], device=device)
-    P = s["prompt_len"] if s["type"] != "pg19" else ids.shape[1]
-    return model(ids, labels, prompt_len=P, recall_target=rt)
+    return model(ids, labels, prompt_len=P, evidence=ev, rec_target=rt)
 
 
 @torch.no_grad()
@@ -129,7 +129,7 @@ def evaluate(model, val, args, cfg, device, rank, world):
     res = {}
     for name, samples in val.items():
         mine = samples[rank::world]
-        tot = torch.zeros(5, device=device, dtype=torch.float64)  # loss_sum, ntok, ncor, exact, n
+        tot = torch.zeros(7, device=device, dtype=torch.float64)  # loss_sum, ntok, ncor, exact, n, ep_hit, n_ep
         for s in mine:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 out = forward_sample(model, s, args, cfg, device)
@@ -139,9 +139,14 @@ def evaluate(model, val, args, cfg, device, rank, world):
             tot[2] += out["ncor"]
             tot[3] += float(out["ncor"] == n_ans)
             tot[4] += 1
+            if "ep_hit" in out:
+                tot[5] += float(out["ep_hit"])
+                tot[6] += 1
         dist.all_reduce(tot)
         res[name] = {"loss": (tot[0] / tot[1].clamp(min=1)).item(), "tok_acc": (tot[2] / tot[1].clamp(min=1)).item(),
                      "exact": (tot[3] / tot[4].clamp(min=1)).item()}
+        if tot[6] > 0:
+            res[name]["ep_hit"] = (tot[5] / tot[6]).item()
     model.train()
     return res
 
@@ -152,6 +157,8 @@ def main():
     device = torch.device("cuda", local)
     torch.manual_seed(args.seed)
     cfg = HMTConfig(**{f.name: getattr(args, f"hmt__{f.name}") for f in fields(HMTConfig)})
+    if args.mode == "hmt" and cfg.episodic_topk > 0 and cfg.min_first_seg < cfg.episodic_chunk:
+        cfg.min_first_seg = cfg.episodic_chunk
     log_dir = os.path.join(WORK, "logs", args.run)
     ckpt_dir = os.path.join(WORK, "ckpt", args.run)
     if rank == 0:
@@ -161,6 +168,8 @@ def main():
     data_dir = args.data or os.path.join(WORK, "data/train", args.backbone.replace("/", "__") + f"_L{args.max_len}")
     train = pickle.load(open(os.path.join(data_dir, "train.pkl"), "rb"))
     val = pickle.load(open(os.path.join(data_dir, "val.pkl"), "rb"))
+    if args.val_limit:
+        val = {k: v[:args.val_limit] for k, v in val.items()}
 
     bb = load_backbone(args.backbone, dtype=torch.float32, gradient_checkpointing=not args.no_gc)
     model = HMT(bb, cfg) if args.mode == "hmt" else BaseLM(bb)
@@ -212,7 +221,8 @@ def main():
 
     types = ["longalign", "synth", "pg19"]
     acc = torch.zeros(len(types), 2, device=device, dtype=torch.float64)
-    rec_acc = torch.zeros(2, device=device, dtype=torch.float64)
+    AUX = ["recall_acc", "recall_loss", "ep_loss", "ep_hit"]
+    aux_acc = torch.zeros(len(AUX), 2, device=device, dtype=torch.float64)
     tok_count = 0
     t_last = time.time()
     dmodel.train()
@@ -234,15 +244,16 @@ def main():
             acc[ti, 0] += float(out["lm_loss"])
             acc[ti, 1] += 1
             tok_count += len(s["ids"])
-            if "recall_acc" in out:
-                rec_acc[0] += float(out["recall_acc"])
-                rec_acc[1] += 1
+            for ai, k in enumerate(AUX):
+                if k in out:
+                    aux_acc[ai, 0] += float(out[k])
+                    aux_acc[ai, 1] += 1
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
         opt.step()
         opt.zero_grad(set_to_none=True)
         if (step + 1) % args.log_every == 0 or step == 0:
             dist.all_reduce(acc)
-            dist.all_reduce(rec_acc)
+            dist.all_reduce(aux_acc)
             tc = torch.tensor([tok_count], device=device, dtype=torch.float64)
             dist.all_reduce(tc)
             dt = time.time() - t_last
@@ -252,13 +263,14 @@ def main():
             for i, t in enumerate(types):
                 if acc[i, 1] > 0:
                     rec[f"loss_{t}"] = (acc[i, 0] / acc[i, 1]).item()
-            if rec_acc[1] > 0:
-                rec["recall_acc"] = (rec_acc[0] / rec_acc[1]).item()
+            for ai, k in enumerate(AUX):
+                if aux_acc[ai, 1] > 0:
+                    rec[k] = (aux_acc[ai, 0] / aux_acc[ai, 1]).item()
             log(rec)
             if rank == 0:
                 print(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in rec.items()), flush=True)
             acc.zero_()
-            rec_acc.zero_()
+            aux_acc.zero_()
             tok_count = 0
             t_last = time.time()
         if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
