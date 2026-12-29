@@ -129,9 +129,15 @@ def run(args):
                         res.append(("", -1))
                         errs.append("OOM")
             dt = (time.time() - ts) / len(bt)
-            for d, (pred, nin), err in zip(bt, res, errs):
-                fh.write(json.dumps({"task": d["task"], "L": d["L"], "idx": d["idx"], "pred": pred,
-                                     "outputs": d["outputs"], "n_in": nin, "sec": round(dt, 2), "err": err}) + "\n")
+            rec = getattr(model, "last_recalled", None) or [None] * len(bt)
+            if len(rec) != len(bt):
+                rec = [None] * len(bt)
+            for d, (pred, nin), err, rt in zip(bt, res, errs, rec):
+                row = {"task": d["task"], "L": d["L"], "idx": d["idx"], "pred": pred, "outputs": d["outputs"],
+                       "n_in": nin, "sec": round(dt, 2), "err": err}
+                if rt is not None:
+                    row["recall_hit"] = sum(o.lower() in rt.lower() for o in d["outputs"]) / len(d["outputs"])
+                fh.write(json.dumps(row) + "\n")
             fh.flush()
             n += len(bt)
             print(f"[rank {args.rank}] {n}/{len(todo)} done, {time.time() - t0:.0f}s", flush=True)
@@ -160,11 +166,15 @@ def score(args):
         table[L]["avg"] = round(sum(vals) / max(len(vals), 1), 2)
         table[L]["n"] = sum(len(v) for v in res[L].values())
         table[L]["oom"] = sum(1 for v in res[L].values() for x in v if x.get("err"))
+        hits = [x["recall_hit"] for v in res[L].values() for x in v if "recall_hit" in x]
+        if hits:
+            table[L]["recall_hit"] = round(100 * sum(hits) / len(hits), 1)
     json.dump(table, open(os.path.join(args.out, "scores.json"), "w"), indent=1)
     hdr = "L".ljust(8) + "".join(t.replace("niah_", "")[:9].rjust(10) for t in TASKS8) + "avg".rjust(8) + "n".rjust(6)
     print(hdr)
     for L in sorted(table):
-        print(str(L).ljust(8) + "".join(f"{table[L].get(t, float('nan')):10.1f}" for t in TASKS8) + f"{table[L]['avg']:8.1f}{table[L]['n']:6d}")
+        print(str(L).ljust(8) + "".join(f"{table[L].get(t, float('nan')):10.1f}" for t in TASKS8) + f"{table[L]['avg']:8.1f}{table[L]['n']:6d}"
+              + (f"  recall_hit {table[L]['recall_hit']}" if "recall_hit" in table[L] else ""))
     return table
 
 

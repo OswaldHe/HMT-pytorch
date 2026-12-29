@@ -25,10 +25,14 @@ eval outputs in `$HMT_WORK/results/{ruler,longbench}/<run>/` (`HMT_WORK=/home/os
 | run | model | status | notes |
 |---|---|---|---|
 | q08_base_ft | Qwen3.5-0.8B, full-context FT | running | synth loss ~0.01 within 50 steps (full attention solves KV retrieval) |
-| q08_hmt_faithful_L2k | HMT paper config (L=2048, 1 mem, 32 sensory, N=400, 50-step stage 1) | running | first attempt (old code) at step 100: synth loss ~1.6, recall-acc 0.25-0.5 |
+| q08_hmt_faithful_L2k | HMT paper config (L=2048, 1 mem, 32 sensory, N=400, 50-step stage 1) | running | val@125: synth exact 23/12.5/4% (8/16/32K) ~= what a 2K window sees; pg19 3.03 vs 2.91 base; longalign 1.58 vs 1.27; soft-recall CE ~27 (saturated softmax) |
 
 ## Observations / decisions
 1. Faithful HMT recall query = summary of the *first half* of the final segment, which for QA/NIAH is haystack, not
    the question -> recall cannot be query-driven; one 1024-d memory per 2K segment cannot store exact needles.
    -> v2: query from the full final segment + token-level episodic recall of raw chunks (+ supervised retrieval loss).
-2. Episodic scores need cosine normalisation (raw dot products of final-layer states gave init loss 12.7 vs log(#chunks)=5).
+2. Baseline FT val@125: synth exact 100/100/98% at 8/16/32K (32K = 2x training length), pg19 2.91, longalign 1.27:
+   the full-context hybrid is near-perfect at retrieval up to 32K -> HMT can only win at matched window (paper
+   protocol), at lengths where full attention degrades, or on pure-SSM backbones.
+3. Faithful HMT's soft recall logits (raw dot products of final-layer states / sqrt(d)) saturate -> v2 `recall_norm`.
+4. Episodic scores need cosine normalisation (raw dot products of final-layer states gave init loss 12.7 vs log(#chunks)=5).

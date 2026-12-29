@@ -203,10 +203,14 @@ class EvalModel:
             outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, False, pad, self.eos_ids, stop_ids)
         else:
             seqs, caches = [], []
+            self.last_recalled = []
+            c = getattr(self.model.cfg, "episodic_chunk", 128)
             for ids in ids_list:
                 inp, aux = self.model.prefill(torch.tensor([ids], device=self.device))
                 seqs.append(inp[0])
                 caches.append(aux.get("init_cache"))
+                ch = aux.get("ep_chunks") or []
+                self.last_recalled.append(self.tok.decode([t for j in ch for t in ids[j * c:(j + 1) * c]]))
             outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, True, pad, self.eos_ids, stop_ids,
                                          init_caches=caches)
         return [(self.tok.decode(o, skip_special_tokens=True), len(ids)) for o, ids in zip(outs, ids_list)]
