@@ -16,8 +16,8 @@ from hmt2.hmt import HMT, HMTConfig
 
 
 @torch.no_grad()
-def greedy_generate(bb, max_new_tokens, input_ids=None, inputs_embeds=None, eos_ids=(), stop_ids=()):
-    h, pkv = bb.hidden(input_ids=input_ids, inputs_embeds=inputs_embeds, use_cache=True)
+def greedy_generate(bb, max_new_tokens, input_ids=None, inputs_embeds=None, eos_ids=(), stop_ids=(), init_cache=None):
+    h, pkv = bb.hidden(input_ids=input_ids, inputs_embeds=inputs_embeds, use_cache=True, past_key_values=init_cache)
     nxt = bb.logits(h[:, -1]).argmax(-1)
     out = []
     for _ in range(max_new_tokens):
@@ -62,16 +62,17 @@ def _merge_hf_caches(caches, lens):
 
 
 @torch.no_grad()
-def greedy_generate_batch(bb, max_new_tokens, seqs, is_embeds, pad_id, eos_ids=(), stop_ids=()):
+def greedy_generate_batch(bb, max_new_tokens, seqs, is_embeds, pad_id, eos_ids=(), stop_ids=(), init_caches=None):
     """Per-sample prefill (fast un-padded attention), then batched decoding over merged caches.
     seqs: list of 1-D id lists or [T_i, d] embedding tensors."""
     from transformers.cache_utils import DynamicCache
     B = len(seqs)
     dev = bb.embed_tokens.weight.device
     caches, firsts, lens = [], [], []
-    for x in seqs:
+    for si, x in enumerate(seqs):
+        ic = init_caches[si] if init_caches is not None else None
         if is_embeds:
-            h, pkv = bb.hidden(inputs_embeds=x[None].to(dev), use_cache=True)
+            h, pkv = bb.hidden(inputs_embeds=x[None].to(dev), use_cache=True, past_key_values=ic)
             lens.append(x.shape[0])
         else:
             h, pkv = bb.hidden(input_ids=torch.tensor([x], device=dev), use_cache=True)
@@ -188,8 +189,9 @@ class EvalModel:
             x = torch.tensor([ids], device=self.device)
             return greedy_generate(self.bb, max_new_tokens, input_ids=x, eos_ids=self.eos_ids, stop_ids=stop_ids)
         x = torch.tensor([ids], device=self.device)
-        inp, _ = self.model.prefill(x)
-        return greedy_generate(self.bb, max_new_tokens, inputs_embeds=inp, eos_ids=self.eos_ids, stop_ids=stop_ids)
+        inp, aux = self.model.prefill(x)
+        return greedy_generate(self.bb, max_new_tokens, inputs_embeds=inp, eos_ids=self.eos_ids, stop_ids=stop_ids,
+                               init_cache=aux.get("init_cache"))
 
     @torch.no_grad()
     def generate_batch(self, texts, max_new_tokens, stop_ids=()):
@@ -200,11 +202,13 @@ class EvalModel:
             seqs = [middle_truncate(ids, self.spec.get("max_len")) for ids in ids_list]
             outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, False, pad, self.eos_ids, stop_ids)
         else:
-            seqs = []
+            seqs, caches = [], []
             for ids in ids_list:
-                inp, _ = self.model.prefill(torch.tensor([ids], device=self.device))
+                inp, aux = self.model.prefill(torch.tensor([ids], device=self.device))
                 seqs.append(inp[0])
-            outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, True, pad, self.eos_ids, stop_ids)
+                caches.append(aux.get("init_cache"))
+            outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, True, pad, self.eos_ids, stop_ids,
+                                         init_caches=caches)
         return [(self.tok.decode(o, skip_special_tokens=True), len(ids)) for o, ids in zip(outs, ids_list)]
 
     def generate(self, text, max_new_tokens, stop_ids=()):

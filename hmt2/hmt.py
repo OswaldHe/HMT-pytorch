@@ -43,11 +43,13 @@ class HMTConfig:
     min_first_seg: int = 128     # a first (partial) segment shorter than this is merged into the next one
     # ---- v2 extensions ----
     mem_norm: bool = False
+    recall_norm: bool = False    # cosine-similarity recall scores with a learnable temperature
     query_full: bool = False
     carry_state: bool = False
     episodic_topk: int = 0
     episodic_chunk: int = 128
     episodic_dim: int = 256
+    episodic_heads: int = 1      # query/key heads; a chunk's score is the max over heads and its tokens
     episodic_tf: float = 0.5     # teacher-forcing probability of the evidence chunk (training only)
     episodic_loss: float = 1.0   # weight of the supervised retrieval loss
     recall_loss: float = 0.0     # weight of a supervised loss on the soft (segment-level) recall
@@ -128,11 +130,13 @@ class HMT(nn.Module):
             self.sum_prompt = nn.Parameter(torch.randn(1, d) * std)
             self.wq = nn.Linear(d, dh, bias=False)
             self.wk = nn.Linear(d, dh, bias=False)
+            if cfg.recall_norm:
+                self.recall_logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
         if cfg.mem_norm:
             self.mem_scale = nn.Parameter(torch.full((d,), std))
         if cfg.episodic_topk > 0:
             assert cfg.recall, "episodic recall uses the summary query"
-            de = cfg.episodic_dim
+            de = cfg.episodic_dim * cfg.episodic_heads
             self.eq = nn.Linear(d, de, bias=False)
             self.ek = nn.Linear(d, de, bias=False)
             self.ep_sep = nn.Parameter(torch.randn(1, d) * std)
@@ -190,6 +194,9 @@ class HMT(nn.Module):
         K = torch.stack([c.mean(1) for c in cache], 1)  # [B,N,d]
         q = self.wq(S.to(self.wq.weight.dtype))
         k = self.wk(K.to(self.wk.weight.dtype))
+        if self.cfg.recall_norm:
+            q, k = F.normalize(q.float(), dim=-1), F.normalize(k.float(), dim=-1)
+            return torch.einsum("bh,bnh->bn", q, k) * self.recall_logit_scale.exp().clamp(max=100.0)
         return torch.einsum("bh,bnh->bn", q, k).float() / math.sqrt(self.dh)
 
     def recall(self, S, cache):
@@ -206,9 +213,11 @@ class HMT(nn.Module):
         B = emb.shape[0]
         c = cfg.episodic_chunk
         n_ch = (s_last + c - 1) // c
-        q = F.normalize(self.eq(S_last.to(self.eq.weight.dtype)).float(), dim=-1)  # [B,de]
-        kn = F.normalize(keys.float(), dim=-1)
-        sc = torch.einsum("be,bte->bt", q, kn) * self.ep_logit_scale.exp().clamp(max=100.0)
+        nh = cfg.episodic_heads
+        q = self.eq(S_last.to(self.eq.weight.dtype)).float()
+        q = F.normalize(q.view(B, nh, -1), dim=-1)  # [B,h,de]
+        kn = F.normalize(keys.float().view(B, keys.shape[1], nh, -1), dim=-1)  # [B,T,h,de]
+        sc = torch.einsum("bhe,bthe->bth", q, kn).amax(-1) * self.ep_logit_scale.exp().clamp(max=100.0)
         pad = n_ch * c - s_last
         if pad:
             sc = F.pad(sc, (0, pad), value=float("-inf"))
@@ -295,6 +304,8 @@ class HMT(nn.Module):
                     extra_loss.append(cfg.episodic_loss * ep_loss)
             if last and not final:
                 inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=False)
+                if self.carrier is not None:
+                    aux["init_cache"] = self.carrier.make_cache()
                 return inp, aux
             inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
             h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw())

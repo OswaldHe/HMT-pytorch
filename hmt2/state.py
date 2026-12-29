@@ -55,6 +55,53 @@ def _qwen35_gdn_forward(self, hidden_states, cache=None, attention_mask=None, **
     return self.out_proj(o)
 
 
+class _LayerCache:
+    """Duck-typed one-layer cache for fla / ComplexKDA layers: serves the carried state, captures the new one."""
+
+    def __init__(self, layer_idx, state):
+        self.layer_idx = layer_idx
+        self.state = state
+        self.new = None
+
+    def __len__(self):
+        return self.layer_idx + 1 if self.state is not None else 0
+
+    def __getitem__(self, idx):
+        return self.state
+
+    def get(self, idx, default=None):
+        return self.state if self.state is not None else default
+
+    def get_seq_length(self, *a, **k):
+        return 0
+
+    def update(self, layer_idx=None, recurrent_state=None, conv_state=None, attn_state=None, ffn_state=None,
+               offset=1, **kw):
+        self.new = {"recurrent_state": recurrent_state, "conv_state": conv_state, "attn_state": attn_state,
+                    "ffn_state": ffn_state}
+        return self.new
+
+    def update_recurrent(self, layer_idx=None, recurrent_state=None, conv_state=None, state_v_first=False, offset=1,
+                         **kw):
+        self.new = {"recurrent_state": recurrent_state, "conv_state": conv_state, "state_v_first": state_v_first}
+        return self.new
+
+
+def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values=None, use_cache=False,
+                       output_attentions=False, **kwargs):
+    st_in = kwargs.pop("hmt_state_in", None)
+    st_out = kwargs.pop("hmt_state_out", None)
+    if st_in is None and st_out is None:
+        return self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=past_key_values,
+                                      use_cache=use_cache, output_attentions=output_attentions, **kwargs)
+    c = _LayerCache(self.layer_idx, st_in.get(self.layer_idx) if st_in else None)
+    out = self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=c, use_cache=True,
+                                 output_attentions=output_attentions, **kwargs)
+    if st_out is not None:
+        st_out[self.layer_idx] = c.new
+    return out[0], out[1], past_key_values
+
+
 class StateCarrier:
     """Holds the recurrent state between segments; HMT calls reset() / advance() and passes kwargs()."""
 
@@ -70,7 +117,15 @@ class StateCarrier:
                         mod.forward = _qwen35_gdn_forward.__get__(mod)
                     self.layers.append(mod)
         else:
-            raise NotImplementedError(f"carry_state not implemented for {backbone.family}")
+            # fla models (GatedDeltaNet / GKA / ...) and ComplexKDA: patch every token-mixing layer with a layer_idx
+            for blk in backbone.decoder.layers:
+                mod = getattr(blk, "attn", None)
+                if mod is None or getattr(mod, "layer_idx", None) is None:
+                    raise NotImplementedError(f"carry_state: no recurrent `attn` layer in {type(blk).__name__}")
+                if not hasattr(mod, "_hmt_orig_forward"):
+                    mod._hmt_orig_forward = mod.forward
+                    mod.forward = _fla_layer_forward.__get__(mod)
+                self.layers.append(mod)
         self.cur = {}
         self.nxt = {}
         self._off = False
@@ -83,6 +138,47 @@ class StateCarrier:
             return {}
         self.nxt = {}
         return {"hmt_state_in": dict(self.cur), "hmt_state_out": self.nxt}
+
+    def make_cache(self):
+        """A model cache pre-filled with the carried recurrent states (for decoding the final segment)."""
+        fam = self.bb.family
+        if not self.cur:
+            return None
+        if fam == "fla":
+            from fla.models.utils import Cache
+            c = Cache()
+            for idx in sorted(self.cur):
+                st = self.cur[idx]
+                c.update(recurrent_state=st["recurrent_state"], conv_state=st["conv_state"], layer_idx=idx, offset=0)
+            return c
+        if fam == "complex_kda":
+            import sys
+            mod = sys.modules[type(self.bb.lm).__module__]
+            c = mod.ComplexKDACache()
+            for idx in sorted(self.cur):
+                st = self.cur[idx]
+                c.update_recurrent(idx, recurrent_state=st["recurrent_state"], conv_state=st["conv_state"],
+                                   state_v_first=st.get("state_v_first", False), offset=0)
+            return c
+        if fam == "qwen3_5":
+            import torch.nn.functional as F
+            # build a correctly-structured hybrid cache with a 1-token dummy pass, then overwrite the recurrent layers
+            # and empty the attention layers (the final segment attends only to itself)
+            dev = self.bb.embed_tokens.weight.device
+            some = next(iter(self.cur.values()))
+            B = some[1].shape[0]
+            with torch.no_grad():
+                _, c = self.bb.hidden(input_ids=torch.zeros(B, 1, dtype=torch.long, device=dev), use_cache=True)
+            for li, L in enumerate(c.layers):
+                if hasattr(L, "recurrent_states"):
+                    conv, rec = self.cur[li]
+                    L.conv_states[0] = F.pad(conv, (L.conv_states[0].shape[-1] - conv.shape[-1], 0)).to(L.conv_states[0].dtype)
+                    L.recurrent_states[0] = rec.to(L.recurrent_states[0].dtype)
+                else:
+                    L.keys = L.keys[:, :, :0]
+                    L.values = L.values[:, :, :0]
+            return c
+        raise NotImplementedError(f"make_cache for {fam}")
 
     def advance(self):
         self.cur = self.nxt
