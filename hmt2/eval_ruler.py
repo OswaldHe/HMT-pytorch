@@ -1,0 +1,173 @@
+"""RULER NIAH evaluation (8 NIAH tasks of RULER, data generated with RULER's own niah.py).
+
+  # data (once per tokenizer)
+  python -m hmt2.eval_ruler prepare --tokenizer Qwen/Qwen3.5-0.8B-Base --lengths 4096 8192 ... --num_samples 50
+  # predictions (one process per GPU)
+  python -m hmt2.eval_ruler run --spec '{"backbone": "Qwen/Qwen3.5-0.8B-Base", "mode": "base"}' --out DIR --rank r --world 4
+  # scores
+  python -m hmt2.eval_ruler score --out DIR
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+WORK = os.environ.get("HMT_WORK", "/home/oswaldhe/hmt_work")
+RULER = os.path.join(WORK, "ext/RULER/scripts/data/synthetic")
+TASKS8 = ["niah_single_1", "niah_single_2", "niah_single_3", "niah_multikey_1", "niah_multikey_2",
+          "niah_multikey_3", "niah_multivalue", "niah_multiquery"]
+TASK_ARGS = {
+    "niah_single_1": dict(type_haystack="noise", type_needle_k="words", type_needle_v="numbers", num_needle_k=1, num_needle_v=1, num_needle_q=1),
+    "niah_single_2": dict(type_haystack="essay", type_needle_k="words", type_needle_v="numbers", num_needle_k=1, num_needle_v=1, num_needle_q=1),
+    "niah_single_3": dict(type_haystack="essay", type_needle_k="words", type_needle_v="uuids", num_needle_k=1, num_needle_v=1, num_needle_q=1),
+    "niah_multikey_1": dict(type_haystack="essay", type_needle_k="words", type_needle_v="numbers", num_needle_k=4, num_needle_v=1, num_needle_q=1),
+    "niah_multikey_2": dict(type_haystack="needle", type_needle_k="words", type_needle_v="numbers", num_needle_k=1, num_needle_v=1, num_needle_q=1),
+    "niah_multikey_3": dict(type_haystack="needle", type_needle_k="uuids", type_needle_v="uuids", num_needle_k=1, num_needle_v=1, num_needle_q=1),
+    "niah_multivalue": dict(type_haystack="essay", type_needle_k="words", type_needle_v="numbers", num_needle_k=1, num_needle_v=4, num_needle_q=1),
+    "niah_multiquery": dict(type_haystack="essay", type_needle_k="words", type_needle_v="numbers", num_needle_k=4, num_needle_v=1, num_needle_q=4),
+}
+TEMPLATE = ("Some special magic {type_needle_v} are hidden within the following text. Make sure to memorize it. "
+            "I will quiz you about the {type_needle_v} afterwards.\n{context}\nWhat are all the special magic "
+            "{type_needle_v} for {query} mentioned in the provided text?")
+ANSWER_PREFIX = " The special magic {type_needle_v} for {query} mentioned in the provided text are"
+TOKENS_TO_GENERATE = 128
+
+
+def data_root(tokenizer):
+    return os.path.join(WORK, "data/ruler", tokenizer.replace("/", "__"))
+
+
+def prepare(args):
+    root = data_root(args.tokenizer)
+    for L in args.lengths:
+        for t in args.tasks:
+            out = os.path.join(root, str(L), t, "validation.jsonl")
+            if os.path.exists(out) and sum(1 for _ in open(out)) >= args.num_samples:
+                continue
+            cmd = [sys.executable, os.path.join(RULER, "niah.py"), "--save_dir", os.path.join(root, str(L)),
+                   "--save_name", t, "--tokenizer_path", args.tokenizer, "--tokenizer_type", "hf",
+                   "--max_seq_length", str(L), "--tokens_to_generate", str(TOKENS_TO_GENERATE),
+                   "--num_samples", str(args.num_samples), "--random_seed", str(args.seed),
+                   "--template", TEMPLATE + ANSWER_PREFIX]
+            for k, v in TASK_ARGS[t].items():
+                cmd += [f"--{k}", str(v)]
+            t0 = time.time()
+            r = subprocess.run(cmd, cwd=RULER, capture_output=True, text=True)
+            if r.returncode != 0:
+                print(r.stderr[-3000:])
+                raise RuntimeError(f"niah.py failed for {t} {L}")
+            print(f"prepared {t} L={L} in {time.time() - t0:.0f}s", flush=True)
+
+
+def load_samples(root, lengths, tasks, limit=None):
+    items = []
+    for L in lengths:
+        for t in tasks:
+            f = os.path.join(root, str(L), t, "validation.jsonl")
+            with open(f) as fh:
+                for j, line in enumerate(fh):
+                    if limit is not None and j >= limit:
+                        break
+                    d = json.loads(line)
+                    items.append({"task": t, "L": L, "idx": d["index"], "input": d["input"] + d["answer_prefix"],
+                                  "outputs": d["outputs"]})
+    return items
+
+
+def run(args):
+    import torch
+    from hmt2.infer import EvalModel
+    spec = json.loads(args.spec)
+    tok_name = args.tokenizer or spec.get("backbone")
+    if spec.get("ckpt") and not args.tokenizer:
+        tok_name = json.load(open(os.path.join(spec["ckpt"], "meta.json")))["backbone"]
+    items = load_samples(data_root(tok_name), args.lengths, args.tasks, args.limit)
+    # longest first, round-robin across ranks for balance
+    items.sort(key=lambda d: (-d["L"], d["task"], d["idx"]))
+    mine = items[args.rank::args.world]
+    os.makedirs(args.out, exist_ok=True)
+    out_f = os.path.join(args.out, f"pred_rank{args.rank}.jsonl")
+    done = set()
+    if os.path.exists(out_f):
+        for line in open(out_f):
+            d = json.loads(line)
+            done.add((d["task"], d["L"], d["idx"]))
+    model = EvalModel(spec)
+    t0 = time.time()
+    n = 0
+    with open(out_f, "a") as fh:
+        for d in mine:
+            key = (d["task"], d["L"], d["idx"])
+            if key in done:
+                continue
+            ts = time.time()
+            try:
+                pred, nin = model.generate(d["input"], TOKENS_TO_GENERATE)
+                err = None
+            except torch.OutOfMemoryError as e:
+                torch.cuda.empty_cache()
+                pred, nin, err = "", -1, "OOM"
+            fh.write(json.dumps({"task": d["task"], "L": d["L"], "idx": d["idx"], "pred": pred,
+                                 "outputs": d["outputs"], "n_in": nin, "sec": round(time.time() - ts, 2),
+                                 "err": err}) + "\n")
+            fh.flush()
+            n += 1
+            if n % 20 == 0:
+                print(f"[rank {args.rank}] {n}/{len(mine) - len(done)} done, {time.time() - t0:.0f}s", flush=True)
+    print(f"[rank {args.rank}] finished {n} in {time.time() - t0:.0f}s", flush=True)
+
+
+def string_match_all(preds, refs):
+    return sum(sum(1.0 if r.lower() in p.lower() else 0.0 for r in ref) / len(ref) for p, ref in zip(preds, refs)) / max(len(preds), 1) * 100
+
+
+def score(args):
+    rows = []
+    for f in sorted(glob.glob(os.path.join(args.out, "pred_rank*.jsonl"))):
+        rows += [json.loads(l) for l in open(f)]
+    res = {}
+    for r in rows:
+        res.setdefault(r["L"], {}).setdefault(r["task"], []).append(r)
+    table = {}
+    for L in sorted(res):
+        table[L] = {}
+        for t in TASKS8:
+            if t in res[L]:
+                rr = res[L][t]
+                table[L][t] = round(string_match_all([x["pred"] for x in rr], [x["outputs"] for x in rr]), 2)
+        vals = [v for v in table[L].values()]
+        table[L]["avg"] = round(sum(vals) / max(len(vals), 1), 2)
+        table[L]["n"] = sum(len(v) for v in res[L].values())
+        table[L]["oom"] = sum(1 for v in res[L].values() for x in v if x.get("err"))
+    json.dump(table, open(os.path.join(args.out, "scores.json"), "w"), indent=1)
+    hdr = "L".ljust(8) + "".join(t.replace("niah_", "")[:9].rjust(10) for t in TASKS8) + "avg".rjust(8) + "n".rjust(6)
+    print(hdr)
+    for L in sorted(table):
+        print(str(L).ljust(8) + "".join(f"{table[L].get(t, float('nan')):10.1f}" for t in TASKS8) + f"{table[L]['avg']:8.1f}{table[L]['n']:6d}")
+    return table
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("cmd", choices=["prepare", "run", "score"])
+    p.add_argument("--tokenizer", default=None)
+    p.add_argument("--lengths", type=int, nargs="+", default=[4096, 8192, 16384, 32768, 65536, 131072])
+    p.add_argument("--tasks", nargs="+", default=TASKS8)
+    p.add_argument("--num_samples", type=int, default=50)
+    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--spec", default=None)
+    p.add_argument("--out", default=None)
+    p.add_argument("--rank", type=int, default=0)
+    p.add_argument("--world", type=int, default=1)
+    args = p.parse_args()
+    {"prepare": prepare, "run": run, "score": score}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

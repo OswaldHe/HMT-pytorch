@@ -1,0 +1,142 @@
+"""LongBench (v1, English) evaluation following THUDM/LongBench pred.py / eval.py.
+
+Base models: raw prompts (no chat template), greedy decoding, dataset-specific max_new_tokens,
+samsum stops at a newline, middle truncation to max_len for the full-context baseline.
+
+  python -m hmt2.eval_longbench run --spec '{...}' --out DIR --rank r --world 4
+  python -m hmt2.eval_longbench score --out DIR
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORK = os.environ.get("HMT_WORK", "/home/oswaldhe/hmt_work")
+DATA = os.path.join(WORK, "data/longbench/data")
+EN_TASKS = ["narrativeqa", "qasper", "multifieldqa_en", "hotpotqa", "2wikimqa", "musique", "gov_report", "qmsum",
+            "multi_news", "trec", "triviaqa", "samsum", "passage_count", "passage_retrieval_en", "lcc", "repobench-p"]
+CATEGORIES = {
+    "single-doc QA": ["narrativeqa", "qasper", "multifieldqa_en"],
+    "multi-doc QA": ["hotpotqa", "2wikimqa", "musique"],
+    "summarization": ["gov_report", "qmsum", "multi_news"],
+    "few-shot": ["trec", "triviaqa", "samsum"],
+    "synthetic": ["passage_count", "passage_retrieval_en"],
+    "code": ["lcc", "repobench-p"],
+}
+
+
+def load_task(task, limit=None):
+    rows = [json.loads(l) for l in open(os.path.join(DATA, f"{task}.jsonl"))]
+    for i, r in enumerate(rows):
+        r["_idx"] = i
+    return rows[:limit] if limit else rows
+
+
+def run(args):
+    import torch
+    from hmt2.infer import EvalModel
+    prompts = json.load(open(os.path.join(HERE, "longbench/dataset2prompt.json")))
+    maxlen = json.load(open(os.path.join(HERE, "longbench/dataset2maxlen.json")))
+    spec = json.loads(args.spec)
+    model = EvalModel(spec)
+    items = []
+    for t in args.tasks:
+        for r in load_task(t, args.limit):
+            items.append((t, r))
+    items.sort(key=lambda x: -x[1]["length"])
+    mine = items[args.rank::args.world]
+    os.makedirs(args.out, exist_ok=True)
+    out_f = os.path.join(args.out, f"pred_rank{args.rank}.jsonl")
+    done = set()
+    if os.path.exists(out_f):
+        for line in open(out_f):
+            d = json.loads(line)
+            done.add((d["task"], d["idx"]))
+    nl = model.tok.encode("\n", add_special_tokens=False)[-1]
+    t0, n = time.time(), 0
+    with open(out_f, "a") as fh:
+        for t, r in mine:
+            if (t, r["_idx"]) in done:
+                continue
+            prompt = prompts[t].format(**r)
+            ts = time.time()
+            try:
+                pred, nin = model.generate(prompt, maxlen[t], stop_ids=(nl,) if t == "samsum" else ())
+                err = None
+            except torch.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                pred, nin, err = "", -1, "OOM"
+            fh.write(json.dumps({"task": t, "idx": r["_idx"], "pred": pred, "answers": r["answers"],
+                                 "all_classes": r["all_classes"], "length": r["length"], "n_in": nin,
+                                 "sec": round(time.time() - ts, 2), "err": err}, ensure_ascii=False) + "\n")
+            fh.flush()
+            n += 1
+            if n % 25 == 0:
+                print(f"[rank {args.rank}] {n}/{len(mine) - len(done)} {time.time() - t0:.0f}s", flush=True)
+    print(f"[rank {args.rank}] finished {n} in {time.time() - t0:.0f}s", flush=True)
+
+
+def score(args):
+    import sys
+    sys.path.insert(0, os.path.join(HERE, "longbench"))
+    from metrics import (qa_f1_score, rouge_score, classification_score, retrieval_score, count_score,
+                         code_sim_score)
+    d2m = {"narrativeqa": qa_f1_score, "qasper": qa_f1_score, "multifieldqa_en": qa_f1_score,
+           "hotpotqa": qa_f1_score, "2wikimqa": qa_f1_score, "musique": qa_f1_score, "gov_report": rouge_score,
+           "qmsum": rouge_score, "multi_news": rouge_score, "trec": classification_score,
+           "triviaqa": qa_f1_score, "samsum": rouge_score, "passage_retrieval_en": retrieval_score,
+           "passage_count": count_score, "lcc": code_sim_score, "repobench-p": code_sim_score}
+    rows = []
+    for f in sorted(glob.glob(os.path.join(args.out, "pred_rank*.jsonl"))):
+        rows += [json.loads(l) for l in open(f)]
+    by = {}
+    for r in rows:
+        by.setdefault(r["task"], []).append(r)
+    res = {}
+    for t in EN_TASKS:
+        if t not in by:
+            continue
+        tot = 0.0
+        for r in by[t]:
+            pred = r["pred"]
+            if t in ["trec", "triviaqa", "samsum", "lsht"]:
+                pred = pred.lstrip("\n").split("\n")[0]
+            s = 0.0
+            for gt in r["answers"]:
+                s = max(s, d2m[t](pred, gt, all_classes=r["all_classes"]))
+            tot += s
+        res[t] = round(100 * tot / len(by[t]), 2)
+    cats = {}
+    for c, ts in CATEGORIES.items():
+        v = [res[t] for t in ts if t in res]
+        if v:
+            cats[c] = round(sum(v) / len(v), 2)
+    out = {"tasks": res, "categories": cats, "avg": round(sum(res.values()) / max(len(res), 1), 2),
+           "n": {t: len(by[t]) for t in by}, "oom": sum(1 for r in rows if r.get("err"))}
+    json.dump(out, open(os.path.join(args.out, "scores.json"), "w"), indent=1)
+    for t, v in res.items():
+        print(f"{t:22s}{v:7.2f}  (n={len(by[t])})")
+    print("categories:", cats)
+    print("AVG", out["avg"], "OOM", out["oom"])
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("cmd", choices=["run", "score"])
+    p.add_argument("--tasks", nargs="+", default=EN_TASKS)
+    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--spec", default=None)
+    p.add_argument("--out", default=None)
+    p.add_argument("--rank", type=int, default=0)
+    p.add_argument("--world", type=int, default=1)
+    args = p.parse_args()
+    {"run": run, "score": score}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

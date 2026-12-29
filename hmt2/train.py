@@ -1,0 +1,301 @@
+"""Fine-tune a backbone with or without HMT on the fixed mixture built by hmt2/data.py.
+
+torchrun --nproc_per_node 4 -m hmt2.train --backbone Qwen/Qwen3.5-0.8B-Base --mode hmt --run NAME [--hmt.* ...]
+
+Both modes consume the identical sample stream (same order, same tokens); only the model differs.
+Logs: $HMT_WORK/logs/<run>/{metrics.jsonl, train.log, tb/};  checkpoint: $HMT_WORK/ckpt/<run>/{model.pt, meta.json}
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import pickle
+import random
+import time
+from dataclasses import fields
+
+import numpy as np
+import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+from hmt2.backbone import load_backbone
+from hmt2.hmt import HMT, HMTConfig, shifted_lm_loss, segment_bounds
+
+WORK = os.environ.get("HMT_WORK", "/home/oswaldhe/hmt_work")
+
+
+def parse():
+    p = argparse.ArgumentParser()
+    p.add_argument("--backbone", required=True)
+    p.add_argument("--mode", choices=["base", "hmt"], required=True)
+    p.add_argument("--run", required=True)
+    p.add_argument("--data", default=None, help="dir with train.pkl/val.pkl (default from backbone + max_len)")
+    p.add_argument("--max_len", type=int, default=16384)
+    p.add_argument("--steps", type=int, default=600)
+    p.add_argument("--global_bs", type=int, default=16)
+    p.add_argument("--lr", type=float, default=2e-5)
+    p.add_argument("--hmt_lr", type=float, default=2e-4)
+    p.add_argument("--min_lr_ratio", type=float, default=0.1)
+    p.add_argument("--warmup", type=int, default=30)
+    p.add_argument("--wd", type=float, default=0.0)
+    p.add_argument("--clip", type=float, default=1.0)
+    p.add_argument("--eval_every", type=int, default=150)
+    p.add_argument("--log_every", type=int, default=5)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--no_gc", action="store_true", help="disable gradient checkpointing")
+    p.add_argument("--freeze_backbone", action="store_true")
+    p.add_argument("--init_ckpt", default=None, help="initialise (backbone and/or HMT params) from a checkpoint")
+    p.add_argument("--stage1_steps", type=int, default=0, help="HMT paper stage 1: first N steps with <=2 segments, no recall")
+    p.add_argument("--save_every", type=int, default=0)
+    for f in fields(HMTConfig):
+        p.add_argument(f"--hmt.{f.name}", dest=f"hmt__{f.name}", type=type(f.default) if not isinstance(f.default, bool) else (lambda s: s.lower() in ("1", "true", "yes")), default=f.default)
+    return p.parse_args()
+
+
+def setup():
+    dist.init_process_group("nccl")
+    rank, world = dist.get_rank(), dist.get_world_size()
+    local = int(os.environ.get("LOCAL_RANK", 0))
+    torch.cuda.set_device(local)
+    return rank, world, local
+
+
+def lr_at(step, args):
+    if step < args.warmup:
+        return (step + 1) / args.warmup
+    prog = (step - args.warmup) / max(1, args.steps - args.warmup)
+    return args.min_lr_ratio + (1 - args.min_lr_ratio) * 0.5 * (1 + math.cos(math.pi * min(1.0, prog)))
+
+
+def make_labels(s, device):
+    ids = torch.from_numpy(s["ids"].astype(np.int64)).to(device)[None]
+    labels = ids.clone()
+    if s["type"] != "pg19":
+        labels[:, : s["prompt_len"]] = -100
+    return ids, labels
+
+
+def recall_target(s, cfg: HMTConfig):
+    if s.get("evidence") is None:
+        return None
+    T = len(s["ids"])
+    b = segment_bounds(T, s["prompt_len"], cfg.segment_len, cfg.min_first_seg)
+    pos = s["evidence"][0]
+    for i, (a, e) in enumerate(b):
+        if a <= pos < e:
+            return i if i < len(b) - 1 else -1
+    return -1
+
+
+class BaseLM(torch.nn.Module):
+    """Plain full-context fine-tuning of the backbone (the no-HMT baseline)."""
+
+    def __init__(self, bb):
+        super().__init__()
+        self.bb = bb
+
+    def forward(self, ids, labels, **kw):
+        h, _ = self.bb.hidden(input_ids=ids)
+        loss, ntok, ncor = shifted_lm_loss(h, labels, self.bb.lm_head.weight)
+        return {"loss": loss, "lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": 1}
+
+
+def forward_sample(model, s, args, cfg, device, stage1=False):
+    ids, labels = make_labels(s, device)
+    if args.mode == "base":
+        return model(ids, labels)
+    if stage1:
+        # paper stage 1: 2 segments, no recall -> truncate to the last 2*L tokens
+        keep = 2 * cfg.segment_len
+        if ids.shape[1] > keep:
+            cut = ids.shape[1] - keep
+            ids, labels = ids[:, cut:], labels[:, cut:]
+            P = max(1, s["prompt_len"] - cut) if s["type"] != "pg19" else ids.shape[1]
+        else:
+            P = s["prompt_len"] if s["type"] != "pg19" else ids.shape[1]
+        return model(ids, labels, prompt_len=P)
+    rt = recall_target(s, cfg)
+    rt = None if rt is None else torch.tensor([rt], device=device)
+    P = s["prompt_len"] if s["type"] != "pg19" else ids.shape[1]
+    return model(ids, labels, prompt_len=P, recall_target=rt)
+
+
+@torch.no_grad()
+def evaluate(model, val, args, cfg, device, rank, world):
+    model.eval()
+    res = {}
+    for name, samples in val.items():
+        mine = samples[rank::world]
+        tot = torch.zeros(5, device=device, dtype=torch.float64)  # loss_sum, ntok, ncor, exact, n
+        for s in mine:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                out = forward_sample(model, s, args, cfg, device)
+            n_ans = out["ntok"]
+            tot[0] += float(out["lm_loss"]) * n_ans
+            tot[1] += n_ans
+            tot[2] += out["ncor"]
+            tot[3] += float(out["ncor"] == n_ans)
+            tot[4] += 1
+        dist.all_reduce(tot)
+        res[name] = {"loss": (tot[0] / tot[1].clamp(min=1)).item(), "tok_acc": (tot[2] / tot[1].clamp(min=1)).item(),
+                     "exact": (tot[3] / tot[4].clamp(min=1)).item()}
+    model.train()
+    return res
+
+
+def main():
+    args = parse()
+    rank, world, local = setup()
+    device = torch.device("cuda", local)
+    torch.manual_seed(args.seed)
+    cfg = HMTConfig(**{f.name: getattr(args, f"hmt__{f.name}") for f in fields(HMTConfig)})
+    log_dir = os.path.join(WORK, "logs", args.run)
+    ckpt_dir = os.path.join(WORK, "ckpt", args.run)
+    if rank == 0:
+        os.makedirs(log_dir, exist_ok=True)
+        os.makedirs(ckpt_dir, exist_ok=True)
+        json.dump({**vars(args), "hmt_cfg": cfg.to_dict() if args.mode == "hmt" else None}, open(os.path.join(log_dir, "args.json"), "w"), indent=1)
+    data_dir = args.data or os.path.join(WORK, "data/train", args.backbone.replace("/", "__") + f"_L{args.max_len}")
+    train = pickle.load(open(os.path.join(data_dir, "train.pkl"), "rb"))
+    val = pickle.load(open(os.path.join(data_dir, "val.pkl"), "rb"))
+
+    bb = load_backbone(args.backbone, dtype=torch.float32, gradient_checkpointing=not args.no_gc)
+    model = HMT(bb, cfg) if args.mode == "hmt" else BaseLM(bb)
+    if args.init_ckpt:
+        sd = torch.load(os.path.join(args.init_ckpt, "model.pt"), map_location="cpu", weights_only=True)
+        if args.mode == "base":
+            sd = {k: v for k, v in sd.items() if k.startswith("bb.")}
+        elif not any(k.startswith("bb.") for k in sd):
+            sd = {"bb." + k: v for k, v in sd.items()}
+        missing, unexpected = model.load_state_dict(sd, strict=False)
+        if rank == 0:
+            print(f"init from {args.init_ckpt}: missing {len(missing)} unexpected {len(unexpected)}", flush=True)
+    model.to(device)
+    if args.freeze_backbone:
+        for p in bb.parameters():
+            p.requires_grad_(False)
+    hmt_params = model.hmt_parameters() if args.mode == "hmt" else []
+    hmt_ids = {id(p) for p in hmt_params}
+    bb_params = [p for p in model.parameters() if id(p) not in hmt_ids and p.requires_grad]
+    groups = [{"params": bb_params, "lr": args.lr, "base_lr": args.lr}]
+    if hmt_params:
+        groups.append({"params": hmt_params, "lr": args.hmt_lr, "base_lr": args.hmt_lr})
+    opt = torch.optim.AdamW(groups, betas=(0.9, 0.95), weight_decay=args.wd, fused=True)
+    dmodel = DDP(model, device_ids=[local], find_unused_parameters=(args.mode == "hmt"))
+
+    n_params = sum(p.numel() for p in model.parameters())
+    n_hmt = sum(p.numel() for p in hmt_params)
+    accum = args.global_bs // world
+    assert accum * world == args.global_bs
+    rng = np.random.default_rng(args.seed)
+    order = rng.permutation(len(train))
+    need = args.steps * args.global_bs
+    if need > len(order):
+        order = np.concatenate([order] + [rng.permutation(len(train)) for _ in range(need // len(train))])
+    if rank == 0:
+        print(f"params {n_params / 1e6:.1f}M (hmt {n_hmt / 1e6:.2f}M), train samples {len(train)}, steps {args.steps}, "
+              f"global bs {args.global_bs}, epochs {need / len(train):.2f}", flush=True)
+        from torch.utils.tensorboard import SummaryWriter
+        tb = SummaryWriter(os.path.join(log_dir, "tb"))
+        mfile = open(os.path.join(log_dir, "metrics.jsonl"), "a")
+
+    def log(rec):
+        if rank == 0:
+            mfile.write(json.dumps(rec) + "\n")
+            mfile.flush()
+            for k, v in rec.items():
+                if isinstance(v, (int, float)) and k != "step":
+                    tb.add_scalar(k, v, rec["step"])
+
+    types = ["longalign", "synth", "pg19"]
+    acc = torch.zeros(len(types), 2, device=device, dtype=torch.float64)
+    rec_acc = torch.zeros(2, device=device, dtype=torch.float64)
+    tok_count = 0
+    t_last = time.time()
+    dmodel.train()
+    for step in range(args.steps):
+        stage1 = step < args.stage1_steps
+        for g in opt.param_groups:
+            g["lr"] = g["base_lr"] * lr_at(step, args)
+        batch = [train[i] for i in order[step * args.global_bs:(step + 1) * args.global_bs]]
+        batch.sort(key=lambda s: -len(s["ids"]))  # balance work across ranks
+        mine = batch[rank::world]
+        for j, s in enumerate(mine):
+            sync = j == len(mine) - 1
+            ctx = dmodel.no_sync() if not sync else _null()
+            with ctx:
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    out = forward_sample(dmodel, s, args, cfg, device, stage1)
+                (out["loss"] / accum).backward()
+            ti = types.index(s["type"])
+            acc[ti, 0] += float(out["lm_loss"])
+            acc[ti, 1] += 1
+            tok_count += len(s["ids"])
+            if "recall_acc" in out:
+                rec_acc[0] += float(out["recall_acc"])
+                rec_acc[1] += 1
+        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        if (step + 1) % args.log_every == 0 or step == 0:
+            dist.all_reduce(acc)
+            dist.all_reduce(rec_acc)
+            tc = torch.tensor([tok_count], device=device, dtype=torch.float64)
+            dist.all_reduce(tc)
+            dt = time.time() - t_last
+            rec = {"step": step + 1, "lr": opt.param_groups[0]["lr"], "grad_norm": float(gn),
+                   "tok_per_s": tc.item() / dt, "sec_per_step": dt / (args.log_every if step else 1),
+                   "mem_gb": torch.cuda.max_memory_allocated() / 1e9, "stage1": int(stage1)}
+            for i, t in enumerate(types):
+                if acc[i, 1] > 0:
+                    rec[f"loss_{t}"] = (acc[i, 0] / acc[i, 1]).item()
+            if rec_acc[1] > 0:
+                rec["recall_acc"] = (rec_acc[0] / rec_acc[1]).item()
+            log(rec)
+            if rank == 0:
+                print(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in rec.items()), flush=True)
+            acc.zero_()
+            rec_acc.zero_()
+            tok_count = 0
+            t_last = time.time()
+        if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
+            t0 = time.time()
+            ev = evaluate(dmodel, val, args, cfg, device, rank, world)
+            rec = {"step": step + 1, "eval_sec": time.time() - t0}
+            for k, v in ev.items():
+                for kk, vv in v.items():
+                    rec[f"val/{k}/{kk}"] = vv
+            log(rec)
+            if rank == 0:
+                print("EVAL", json.dumps({k: {kk: round(vv, 4) for kk, vv in v.items()} for k, v in ev.items()}), flush=True)
+            t_last = time.time()
+        if rank == 0 and args.save_every and (step + 1) % args.save_every == 0 and step + 1 < args.steps:
+            save(model, args, cfg, ckpt_dir, step + 1)
+    if rank == 0:
+        save(model, args, cfg, ckpt_dir, args.steps)
+    dist.barrier()
+    dist.destroy_process_group()
+
+
+def save(model, args, cfg, ckpt_dir, step):
+    sd = {k: v.detach().to(torch.bfloat16).cpu() for k, v in model.state_dict().items()}
+    torch.save(sd, os.path.join(ckpt_dir, "model.pt"))
+    json.dump({"backbone": args.backbone, "mode": args.mode, "step": step,
+               "hmt": cfg.to_dict() if args.mode == "hmt" else None, "args": vars(args)},
+              open(os.path.join(ckpt_dir, "meta.json"), "w"), indent=1)
+    print(f"saved {ckpt_dir} @ step {step}", flush=True)
+
+
+class _null:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+if __name__ == "__main__":
+    main()
