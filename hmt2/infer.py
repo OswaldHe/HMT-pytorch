@@ -179,7 +179,7 @@ class EvalModel:
         self.device = device
 
     def encode(self, text):
-        return self.tok(text, add_special_tokens=True)["input_ids"]
+        return self.bb.prefix_ids + self.tok(text, add_special_tokens=False)["input_ids"]
 
     @torch.no_grad()
     def generate_ids(self, ids, max_new_tokens, stop_ids=()):

@@ -311,7 +311,16 @@ class HMT(nn.Module):
                     self.carrier.advance()
         return torch.cat(hid, 1), aux, extra_loss
 
-    def forward(self, input_ids, labels, prompt_len=None, evidence=None, rec_target=None):
+    def forward(self, input_ids=None, labels=None, prompt_len=None, evidence=None, rec_target=None, samples=None):
+        if samples is not None:
+            out = self.forward_batch(samples)
+        else:
+            out = self._forward_single(input_ids, labels, prompt_len, evidence, rec_target)
+        if self.training:  # every HMT parameter takes part in every step (lets DDP skip unused-parameter search)
+            out["loss"] = out["loss"] + 0.0 * sum(p.sum() for p in self.hmt_parameters())
+        return out
+
+    def _forward_single(self, input_ids, labels, prompt_len=None, evidence=None, rec_target=None):
         cfg = self.cfg
         B, T = input_ids.shape
         bounds = segment_bounds(T, prompt_len if prompt_len is not None else T, cfg.segment_len, cfg.min_first_seg)
@@ -322,6 +331,139 @@ class HMT(nn.Module):
         for x in extra:
             loss = loss + x
         out.update({k: v for k, v in aux.items() if k != "ep_chunks"})
+        out["loss"] = loss
+        return out
+
+    # ------------------------------------------------------------------
+    def forward_batch(self, samples):
+        """Segment-synchronous batched training forward.
+        samples: list of dicts {ids [T] LongTensor (device), labels [T], prompt_len, evidence, rec_target} that all have
+        the same number of segments.  Only the first segment needs (left) padding; the final segment is left-padded
+        to align different answer / episodic-prefix lengths.  Returns the same dict as forward (loss = mean over
+        samples)."""
+        cfg = self.cfg
+        B = len(samples)
+        if B == 1:
+            s0 = samples[0]
+            o = self._forward_single(s0["ids"][None], s0["labels"][None], s0["prompt_len"], s0.get("evidence"),
+                                     s0.get("rec_target"))
+            o["lm_losses"] = [o["lm_loss"]]
+            return o
+        L = cfg.segment_len
+        bl = [segment_bounds(len(s["ids"]), s["prompt_len"], L, cfg.min_first_seg) for s in samples]
+        n_seg = len(bl[0])
+        assert n_seg >= 2 and all(len(b) == n_seg for b in bl)
+        embs = [self.bb.embed(s["ids"][None])[0] for s in samples]  # list of [T_b, d]
+        dev, dt = embs[0].device, embs[0].dtype
+        m = max(cfg.num_mem, 1)
+        k_sens = cfg.num_sensory
+        # ---- representation extraction (all mid segments of all samples in one batch) ----
+        j_half = max(1, int(round(L * cfg.summary_frac)))
+        mids = list(range(1, n_seg - 1)) if cfg.query_full else list(range(1, n_seg))
+        Tq = self.sum_prompt.to(dt)[None]
+        S = torch.zeros(B, n_seg - 1, self.d, device=dev, dtype=dt) if cfg.recall else None
+        if cfg.recall:
+            if mids:
+                xs = torch.stack([embs[b][bl[b][i][0]:bl[b][i][0] + j_half] for b in range(B) for i in mids])
+                h, _ = self.bb.hidden(inputs_embeds=torch.cat([Tq.expand(xs.shape[0], 1, -1), xs, Tq.expand(xs.shape[0], 1, -1)], 1))
+                S_mid = h[:, -1].view(B, len(mids), -1)
+                S = S.clone()
+                S[:, [i - 1 for i in mids]] = S_mid
+            if cfg.query_full:
+                xs = torch.stack([embs[b][bl[b][-1][0]:bl[b][-1][0] + L] for b in range(B)])
+                h, _ = self.bb.hidden(inputs_embeds=torch.cat([Tq.expand(B, 1, -1), xs, Tq.expand(B, 1, -1)], 1))
+                S[:, n_seg - 2] = h[:, -1]
+        if self.carrier is not None:
+            self.carrier.reset()
+        cache, keys = [], [[] for _ in range(B)]
+        hid = [[] for _ in range(B)]
+        aux, extra = {}, []
+        for i in range(n_seg):
+            last = i == n_seg - 1
+            # memory prompt P [B, m, d]
+            if i == 0 or cfg.num_mem <= 0 or not cache:
+                P = self.mem_init.to(dt)[None].expand(B, -1, -1)
+                rlogits = None
+            elif cfg.recall:
+                P, rlogits = self.recall(S[:, i - 1], cache)
+            else:
+                P, rlogits = cache[-1], None
+            P_in = P if i == 0 else self.mem_in(P)
+            if last and rlogits is not None:
+                rt = torch.tensor([s.get("rec_target") if s.get("rec_target") is not None else -1 for s in samples], device=dev)
+                ok = (rt >= 0) & (rt < rlogits.shape[1])
+                if ok.any():
+                    rl = F.cross_entropy(rlogits[ok], rt[ok])
+                    aux["recall_loss"] = rl.detach()
+                    aux["recall_acc"] = (rlogits[ok].argmax(-1) == rt[ok]).float().mean().detach()
+                    if cfg.recall_loss > 0:
+                        extra.append(cfg.recall_loss * rl)
+            seqs, pres, lens = [], [], []
+            ep_losses, ep_hits = [], []
+            for b in range(B):
+                s_, e_ = bl[b][i]
+                parts = [P_in[b]] if cfg.num_mem > 0 else []
+                n_raw = 0
+                if last and cfg.episodic_topk > 0:
+                    raw, ep_aux, ep_loss = self.episodic(embs[b][None], S[b:b + 1, -1], torch.cat(keys[b], 0)[None], s_,
+                                                         samples[b].get("evidence"))
+                    parts.append(raw[0])
+                    n_raw = raw.shape[1]
+                    if ep_loss is not None:
+                        ep_losses.append(ep_loss)
+                    if "ep_hit" in ep_aux:
+                        ep_hits.append(ep_aux["ep_hit"])
+                kk = min(k_sens if i > 0 else 0, s_)
+                if kk > 0:
+                    parts.append(embs[b][s_ - kk:s_])
+                parts.append(embs[b][s_:e_])
+                if cfg.num_mem > 0 and not last:
+                    parts.append(P_in[b])
+                seqs.append(torch.cat(parts, 0))
+                pres.append((cfg.num_mem if cfg.num_mem > 0 else 0) + n_raw + kk)
+                lens.append(e_ - s_)
+            if ep_losses:
+                epl = torch.stack(ep_losses).mean()
+                aux["ep_loss"] = epl.detach()
+                if self.training and cfg.episodic_loss > 0:
+                    extra.append(cfg.episodic_loss * epl)
+            if ep_hits:
+                aux["ep_hit"] = torch.stack(ep_hits).mean()
+            Tm = max(x.shape[0] for x in seqs)
+            pads = [Tm - x.shape[0] for x in seqs]
+            x = torch.stack([F.pad(q, (0, 0, p_, 0)) for q, p_ in zip(seqs, pads)])
+            mask = None
+            if any(pads):
+                mask = torch.ones(B, Tm, dtype=torch.long, device=dev)
+                for b, p_ in enumerate(pads):
+                    mask[b, :p_] = 0
+            h, _ = self.bb.hidden(inputs_embeds=x, attention_mask=mask, **self._ckw())
+            for b in range(B):
+                o = pads[b] + pres[b]
+                hb = h[b, o:o + lens[b]]
+                hid[b].append(hb)
+                if not last and cfg.episodic_topk > 0:
+                    keys[b].append(self.ek(hb.to(self.ek.weight.dtype)))
+            if not last:
+                if cfg.num_mem > 0:
+                    cache.append(h[:, -m:])
+                    if len(cache) > cfg.recall_cache:
+                        cache.pop(0)
+                if self.carrier is not None:
+                    self.carrier.advance()
+        losses, ntok, ncor = [], 0, 0
+        for b in range(B):
+            Hb = torch.cat(hid[b], 0)
+            l, n, c = chunked_ce(Hb[:-1], samples[b]["labels"][1:], self.bb.lm_head.weight)
+            losses.append(l / max(n, 1))
+            ntok += n
+            ncor += int(c)
+        loss = torch.stack(losses).mean()
+        out = {"lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": n_seg,
+               "lm_losses": [x.detach() for x in losses]}
+        for e in extra:
+            loss = loss + e
+        out.update(aux)
         out["loss"] = loss
         return out
 

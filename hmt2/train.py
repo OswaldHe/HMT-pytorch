@@ -51,6 +51,8 @@ def parse():
     p.add_argument("--stage1_steps", type=int, default=0, help="HMT paper stage 1: first N steps with <=2 segments, no recall")
     p.add_argument("--save_every", type=int, default=0)
     p.add_argument("--val_limit", type=int, default=0, help="cap samples per validation set (0 = all)")
+    p.add_argument("--micro_bs", type=int, default=1, help="HMT: max samples per segment-synchronous micro-batch")
+    p.add_argument("--micro_tokens", type=int, default=49152, help="HMT: max tokens per micro-batch")
     for f in fields(HMTConfig):
         p.add_argument(f"--hmt.{f.name}", dest=f"hmt__{f.name}", type=type(f.default) if not isinstance(f.default, bool) else (lambda s: s.lower() in ("1", "true", "yes")), default=f.default)
     return p.parse_args()
@@ -102,6 +104,43 @@ class BaseLM(torch.nn.Module):
         h, _ = self.bb.hidden(input_ids=ids)
         loss, ntok, ncor = shifted_lm_loss(h, labels, self.bb.lm_head.weight)
         return {"loss": loss, "lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": 1}
+
+
+def prep_sample(s, args, cfg, device, stage1=False):
+    ids, labels = make_labels(s, device)
+    ids, labels = ids[0], labels[0]
+    P = s["prompt_len"] if s["type"] != "pg19" else ids.shape[0]
+    ev = list(s["evidence"]) if s.get("evidence") else None
+    rt = recall_target(s, cfg)
+    if stage1:
+        keep = 2 * cfg.segment_len
+        if ids.shape[0] > keep:
+            cut = ids.shape[0] - keep
+            ids, labels = ids[cut:], labels[cut:]
+            P = max(1, P - cut)
+            ev = [e - cut for e in ev if e >= cut] if ev else None
+        rt = None
+    return {"ids": ids, "labels": labels, "prompt_len": P, "evidence": ev or None, "rec_target": rt,
+            "type": s["type"]}
+
+
+def n_segments(d, cfg):
+    return len(segment_bounds(len(d["ids"]), d["prompt_len"], cfg.segment_len, cfg.min_first_seg))
+
+
+def micro_batches(samples, cfg, args):
+    """Group consecutive samples with equal segment counts (>=2) into micro-batches."""
+    out, cur = [], []
+    for d in samples:
+        ns = n_segments(d, cfg)
+        if cur and (ns != cur[0][1] or ns < 2 or len(cur) >= args.micro_bs
+                    or sum(len(x["ids"]) for x, _ in cur) + len(d["ids"]) > args.micro_tokens):
+            out.append([x for x, _ in cur])
+            cur = []
+        cur.append((d, ns))
+    if cur:
+        out.append([x for x, _ in cur])
+    return out
 
 
 def forward_sample(model, s, args, cfg, device, stage1=False):
@@ -193,7 +232,7 @@ def main():
     if hmt_params:
         groups.append({"params": hmt_params, "lr": args.hmt_lr, "base_lr": args.hmt_lr})
     opt = torch.optim.AdamW(groups, betas=(0.9, 0.95), weight_decay=args.wd, fused=True)
-    dmodel = DDP(model, device_ids=[local], find_unused_parameters=(args.mode == "hmt"))
+    dmodel = DDP(model, device_ids=[local], find_unused_parameters=False)
 
     n_params = sum(p.numel() for p in model.parameters())
     n_hmt = sum(p.numel() for p in hmt_params)
@@ -224,6 +263,7 @@ def main():
     AUX = ["recall_acc", "recall_loss", "ep_loss", "ep_hit"]
     aux_acc = torch.zeros(len(AUX), 2, device=device, dtype=torch.float64)
     tok_count = 0
+    n_mb_total = 0
     t_last = time.time()
     dmodel.train()
     for step in range(args.steps):
@@ -233,21 +273,32 @@ def main():
         batch = [train[i] for i in order[step * args.global_bs:(step + 1) * args.global_bs]]
         batch.sort(key=lambda s: -len(s["ids"]))  # balance work across ranks
         mine = batch[rank::world]
-        for j, s in enumerate(mine):
-            sync = j == len(mine) - 1
+        if args.mode == "hmt":
+            preps = [prep_sample(s, args, cfg, device, stage1) for s in mine]
+            mbs = micro_batches(preps, cfg, args)
+        else:
+            mbs = [[s] for s in mine]
+        for j, mb in enumerate(mbs):
+            sync = j == len(mbs) - 1
             ctx = dmodel.no_sync() if not sync else _null()
             with ctx:
                 with torch.autocast("cuda", dtype=torch.bfloat16):
-                    out = forward_sample(dmodel, s, args, cfg, device, stage1)
-                (out["loss"] / accum).backward()
-            ti = types.index(s["type"])
-            acc[ti, 0] += float(out["lm_loss"])
-            acc[ti, 1] += 1
-            tok_count += len(s["ids"])
+                    if args.mode == "hmt":
+                        out = dmodel(samples=mb)
+                    else:
+                        out = forward_sample(dmodel, mb[0], args, cfg, device, stage1)
+                        out["lm_losses"] = [out["lm_loss"]]
+                (out["loss"] * (len(mb) / len(mine))).backward()
+            for d, l in zip(mb, out["lm_losses"]):
+                ti = types.index(d["type"])
+                acc[ti, 0] += float(l)
+                acc[ti, 1] += 1
+                tok_count += len(d["ids"])
             for ai, k in enumerate(AUX):
                 if k in out:
                     aux_acc[ai, 0] += float(out[k])
                     aux_acc[ai, 1] += 1
+            n_mb_total += 1
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
         opt.step()
         opt.zero_grad(set_to_none=True)
@@ -259,7 +310,8 @@ def main():
             dt = time.time() - t_last
             rec = {"step": step + 1, "lr": opt.param_groups[0]["lr"], "grad_norm": float(gn),
                    "tok_per_s": tc.item() / dt, "sec_per_step": dt / (args.log_every if step else 1),
-                   "mem_gb": torch.cuda.max_memory_allocated() / 1e9, "stage1": int(stage1)}
+                   "mem_gb": torch.cuda.max_memory_allocated() / 1e9, "stage1": int(stage1),
+                   "micro_batches": n_mb_total}
             for i, t in enumerate(types):
                 if acc[i, 1] > 0:
                     rec[f"loss_{t}"] = (acc[i, 0] / acc[i, 1]).item()
@@ -272,6 +324,7 @@ def main():
             acc.zero_()
             aux_acc.zero_()
             tok_count = 0
+            n_mb_total = 0
             t_last = time.time()
         if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
             t0 = time.time()

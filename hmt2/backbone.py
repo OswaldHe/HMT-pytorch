@@ -39,6 +39,19 @@ def _patch_complex_kda(model):
     return model
 
 
+def doc_prefix(name, tokenizer):
+    """Token ids that start a document, as each family was pretrained (tokenizer defaults differ in transformers 5)."""
+    from transformers import PretrainedConfig
+    mt = PretrainedConfig.get_config_dict(name)[0].get("model_type", "")
+    if mt == "complex_kda":
+        return [tokenizer.eos_token_id]          # model card: documents were separated by EOS, BOS never seen
+    if mt.startswith("qwen3_5"):
+        return []                                # Qwen has no BOS
+    probe = tokenizer("hello", add_special_tokens=True)["input_ids"]
+    bare = tokenizer("hello", add_special_tokens=False)["input_ids"]
+    return probe[: len(probe) - len(bare)] if probe[-len(bare):] == bare else []
+
+
 class Backbone(nn.Module):
     def __init__(self, name: str, dtype=torch.bfloat16, attn_impl: str = "sdpa", gradient_checkpointing=False,
                  trust_remote_code=False):
@@ -62,6 +75,7 @@ class Backbone(nn.Module):
         self.tokenizer = AutoTokenizer.from_pretrained(name, trust_remote_code=trust_remote_code)
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.prefix_ids = doc_prefix(name, self.tokenizer)
         # plain (non-registered) references into self.lm, so state_dict() has no duplicated tensors
         object.__setattr__(self, "decoder", self.lm.get_decoder() if hasattr(self.lm, "get_decoder") else self.lm.model)
         object.__setattr__(self, "lm_head", self.lm.get_output_embeddings())

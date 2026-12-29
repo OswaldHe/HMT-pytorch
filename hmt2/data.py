@@ -88,12 +88,12 @@ def tok_ids(tok, text):
 
 
 class Builder:
-    def __init__(self, tokenizer, max_len, seed=0):
+    def __init__(self, tokenizer, max_len, seed=0, prefix=None):
         self.tok = tokenizer
         self.max_len = max_len
         self.rng = random.Random(seed)
         self.eos = tokenizer.eos_token_id
-        self.bos = [tokenizer.bos_token_id] if (getattr(tokenizer, "add_bos_token", False) and tokenizer.bos_token_id is not None) else []
+        self.bos = list(prefix) if prefix is not None else []
 
     def sample(self, prompt_ids, answer_ids, typ, evidence=None):
         ids = self.bos + prompt_ids + answer_ids + [self.eos]
@@ -193,18 +193,21 @@ class Builder:
             ids = tok_ids(self.tok, b[st:st + self.max_len * 6])
             if len(ids) < self.max_len:
                 continue
-            ids = ids[:self.max_len]
+            ids = (self.bos + ids)[:self.max_len]
             out.append({"ids": np.array(ids, dtype=np.int32), "prompt_len": len(ids), "type": "pg19", "evidence": None})
         return out
 
 
 def build(args):
     from transformers import AutoTokenizer
+    from hmt2.backbone import doc_prefix
     tok = AutoTokenizer.from_pretrained(args.tokenizer, trust_remote_code=True)
+    prefix = doc_prefix(args.tokenizer, tok)
+    print("doc prefix", prefix, flush=True)
     out_dir = os.path.join(WORK, "data/train", args.tokenizer.replace("/", "__") + f"_L{args.max_len}")
     os.makedirs(out_dir, exist_ok=True)
     rng = random.Random(args.seed)
-    b = Builder(tok, args.max_len, seed=args.seed)
+    b = Builder(tok, args.max_len, seed=args.seed, prefix=prefix)
 
     la_file = glob.glob(os.path.join(HF, "hub/datasets--zai-org--LongAlign-10k/snapshots/*/long.jsonl"))[0]
     la_rows = [json.loads(l) for l in open(la_file)]
@@ -234,10 +237,10 @@ def build(args):
 
     # validation sets (also at lengths beyond the training length)
     val = {}
-    vb = Builder(tok, args.max_len, seed=args.seed + 1)
+    vb = Builder(tok, args.max_len, seed=args.seed + 1, prefix=prefix)
     val["longalign"] = vb.longalign(la_val_rows)[:48]
     for L in [8192, 16384, 32768]:
-        vb2 = Builder(tok, L, seed=args.seed + L)
+        vb2 = Builder(tok, L, seed=args.seed + L, prefix=prefix)
         val[f"synth_{L // 1024}k"] = [vb2.synth(pg_val, L - 200) for _ in range(48)]
         val[f"pg19_{L // 1024}k"] = vb2.pg19(pg_val, 24)
     with open(os.path.join(out_dir, "val.pkl"), "wb") as f:
