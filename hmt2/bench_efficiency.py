@@ -23,16 +23,7 @@ def _trim_swa(pkv, W):
 
 
 @torch.no_grad()
-def chunked_generate(m, ids, new_tokens, chunk):
-    """Baseline inference with chunked prefill (bounded activations); SWA additionally keeps only the last W keys."""
-    bb = m.bb
-    W = m.swa or 0
-    step = min(chunk, W) if W else chunk
-    pkv = None
-    for a in range(0, ids.shape[1], step):
-        h, pkv = bb.hidden(input_ids=ids[:, a:a + step], past_key_values=pkv, use_cache=True)
-        if W:
-            _trim_swa(pkv, W)
+def _decode(bb, h, pkv, new_tokens, W=0):
     nxt = bb.logits(h[:, -1]).argmax(-1)
     for _ in range(new_tokens - 1):
         h, pkv = bb.hidden(input_ids=nxt[:, None], past_key_values=pkv, use_cache=True)
@@ -41,28 +32,55 @@ def chunked_generate(m, ids, new_tokens, chunk):
         nxt = bb.logits(h[:, -1]).argmax(-1)
 
 
+def _free(m):
+    import gc
+    if m.mode == "hmt":
+        if m.model.probe is not None:
+            m.model.probe.last = None
+            m.model.probe.buf = {}
+        if m.model.carrier is not None:
+            m.model.carrier.reset()
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
 def run_one(m, L, new_tokens, reps, chunk=8192):
+    """Returns latency (prefill+decode), peak extra memory, and persistent state right before decoding
+    (KV / recurrent caches, carried states, probe keys, final-segment KV) -- all over the weights-only baseline."""
     ids = torch.randint(1000, 20000, (1, L), device="cuda")
     res = []
     for r in range(reps + 1):
-        torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats()
+        _free(m)
         base_mem = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
         t0 = time.time()
         with torch.no_grad():
             if m.mode == "hmt":
                 inp, aux = m.model.prefill(ids)
-                torch.cuda.synchronize()
-                t1 = time.time()
-                out = greedy_generate(m.bb, new_tokens, inputs_embeds=inp, eos_ids=set(), init_cache=aux.get("init_cache"))
+                h, pkv = m.bb.hidden(inputs_embeds=inp, past_key_values=aux.get("init_cache"), use_cache=True)
+                del inp, aux
+                W = 0
             else:
-                chunked_generate(m, ids, new_tokens, chunk)
+                W = m.swa or 0
+                step = min(chunk, W) if W else chunk
+                pkv = None
+                for a in range(0, ids.shape[1], step):
+                    h, pkv = m.bb.hidden(input_ids=ids[:, a:a + step], past_key_values=pkv, use_cache=True)
+                    if W:
+                        _trim_swa(pkv, W)
+            torch.cuda.synchronize()
+            state = (torch.cuda.memory_allocated() - base_mem) / 1e9
+            _decode(m.bb, h, pkv, new_tokens, W)
+            del h, pkv
         torch.cuda.synchronize()
         t2 = time.time()
+        peak = (torch.cuda.max_memory_allocated() - base_mem) / 1e9
         if r > 0:  # first rep = warm-up (kernel autotuning)
-            res.append({"total_s": t2 - t0, "peak_gb": (torch.cuda.max_memory_allocated() - base_mem) / 1e9})
-    return {"L": L, "total_s": min(x["total_s"] for x in res), "peak_extra_gb": max(x["peak_gb"] for x in res)}
+            res.append({"total_s": t2 - t0, "peak_gb": peak, "state_gb": state})
+    _free(m)
+    return {"L": L, "total_s": min(x["total_s"] for x in res), "peak_extra_gb": max(x["peak_gb"] for x in res),
+            "state_gb": max(x["state_gb"] for x in res)}
 
 
 def main():

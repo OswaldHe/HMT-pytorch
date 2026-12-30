@@ -1,0 +1,11 @@
+{
+ "_note": "Frozen evaluation specs for the held-out RULER test split (data_tag=test) and LongBench. Committed before any HMT test-split evaluation (2026-12-30). Selection rules: SWA windows by inference-state memory vs HMT; v2.2-lite = memory-capped v2.2 (top-2 probe heads by training-data ranking, 12 episodic chunks) so its state <= SWA-8K up to 128K.",
+ "q08_base_zeroshot":   {"backbone": "Qwen/Qwen3.5-0.8B-Base", "mode": "base"},
+ "q08_base_ft_full":    {"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_base_ft", "mode": "base"},
+ "q08_swa2k_ft":        {"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_swa2k_ft", "mode": "base"},
+ "q08_swa8k_ft":        {"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_swa8k_ft", "mode": "base"},
+ "q08_base_ft_swa16k":  {"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_base_ft", "mode": "base", "swa_window": 16384},
+ "q08_hmt_faithful_L2k":{"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_hmt_faithful_L2k", "mode": "hmt"},
+ "q08_hmt_v22_L2k":     {"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_hmt_v22_L2k", "mode": "hmt"},
+ "q08_hmt_v22_lite":    {"ckpt": "/home/oswaldhe/hmt_work/ckpt/q08_hmt_v22_L2k", "mode": "hmt", "hmt": {"episodic_attn_heads": "3:1,5:1", "episodic_topk": 12}}
+}

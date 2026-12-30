@@ -22,7 +22,10 @@ EN_TASKS = ["narrativeqa", "qasper", "multifieldqa_en", "hotpotqa", "2wikimqa", 
 # LongBench items whose documents also occur in the LongAlign-10k training data (found by the reward-hacking review:
 # 12-word probe matches). They are excluded from all reported scores.
 CONTAMINATED = {("multifieldqa_en", 33), ("multifieldqa_en", 42), ("multifieldqa_en", 99), ("multifieldqa_en", 110),
-                ("multifieldqa_en", 138)}
+                ("multifieldqa_en", 138),
+                # narrativeqa stories overlapping the PG19 train shards used for the PG19 / synthetic training data
+                ("narrativeqa", 154), ("narrativeqa", 171), ("narrativeqa", 183), ("narrativeqa", 186),
+                ("narrativeqa", 190), ("narrativeqa", 196)}
 CATEGORIES = {
     "single-doc QA": ["narrativeqa", "qasper", "multifieldqa_en"],
     "multi-doc QA": ["hotpotqa", "2wikimqa", "musique"],
@@ -45,7 +48,7 @@ def run(args):
     from hmt2.infer import EvalModel
     prompts = json.load(open(os.path.join(HERE, "longbench/dataset2prompt.json")))
     maxlen = json.load(open(os.path.join(HERE, "longbench/dataset2maxlen.json")))
-    spec = json.loads(args.spec)
+    spec = resolve_spec(args)
     model = EvalModel(spec)
     os.makedirs(args.out, exist_ok=True)
     if args.rank == 0:
@@ -159,6 +162,20 @@ def score(args):
     return out
 
 
+def FINAL_REQUIRES_PREREG(args):
+    return not args.dev
+
+
+def resolve_spec(args):
+    """Final (test / LongBench) evaluations must use a pre-registered spec (hmt2/preregistered.json)."""
+    prereg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "preregistered.json")))
+    if args.prereg:
+        return prereg[args.prereg]
+    if FINAL_REQUIRES_PREREG(args):
+        raise SystemExit("final evaluation requires --prereg NAME (ad-hoc --spec refused)")
+    return json.loads(args.spec)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["run", "score"])
@@ -168,6 +185,8 @@ def main():
     p.add_argument("--out", default=None)
     p.add_argument("--rank", type=int, default=0)
     p.add_argument("--world", type=int, default=1)
+    p.add_argument("--dev", action="store_true", help="debug runs with an ad-hoc spec (not reportable)")
+    p.add_argument("--prereg", default=None, help="name of a frozen spec in hmt2/preregistered.json")
     p.add_argument("--max_bs", type=int, default=16)
     p.add_argument("--batch_tokens", type=int, default=160000)
     args = p.parse_args()

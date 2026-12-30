@@ -97,10 +97,33 @@ DEV results (RULER seed-42 dev split, 5 samples/task, avg of 8 tasks; diagnostic
 
 * Learned dense retriever does not transfer beyond the synthetic templates; the backbone's own attention (content
   dims of pre-RoPE q/k; Qwen3.5 rotates only 25% of each head) retrieves far better without new parameters.
-* Head subset chosen on TRAINING-distribution synthetic val data only (hmt2/analyze_heads.py, 88 samples, recall@12
+* Disclosure: the number of probe layers (6 vs 2) and the go decision for 4 heads + int8 were taken from the RULER
+  DEV split diagnostics above (5 samples/task, gold-based recall_hit visible). The test split was never used.
+* Head ranking itself was computed on TRAINING-distribution synthetic val data only (hmt2/analyze_heads.py, 88 samples, recall@12
   per kv head: 3:1 .966, 5:1 .966, 2:0 .955, 5:0 .92 ... 0:0 .33); weak heads add noise -> 4 heads beat 12 heads.
 * Probe key memory: 4 kv heads x 192 dims int8 + fp16 scales ~ 0.78 KB/token vs 12 KB/token full KV cache.
 * v2.1 final val: synth exact 100/98/100%, pg19 2.94-2.97, longalign 1.39 (best HMT variant).
-* SWA-2K FT (memory match of original HMT): val synth exact 23/12.5/4% == faithful HMT.
+* SWA-2K FT (memory match of original HMT): val synth exact 23/12.5/4% at step 125 but **58.3/72.9/70.8% at the
+  end** (its GDN layers learn to carry needles past the window) -> at matched memory original HMT (23/12.5/4%) is far
+  worse than a trained SWA. [corrected after review #2]
 * v2.2 = v2.1 + probe selection (4 heads, int8), dense retriever off, trained from the base model (same budget).
 * Reviewer #2 launched on the diff since review #1 before any held-out evaluation of v2.2.
+
+## Reward-hacking review #2 (independent subagent, diff ef5923f..2a44cb6, 2026-12-30 ~00:00)
+No test-split leakage (atime/log audit; dev and test disjoint), no test-time cheating; SWA kernel and probe scoring
+verified numerically against references. Findings and actions:
+* BLOCKER: "SWA-16K" = full-attention checkpoint + test-time window never trained in the windowed regime, while a
+  trained SWA-2K learns to retrieve past its window (58/73/71% synth). -> train SWA-8K with the identical recipe (closest
+  regime-trained memory match: 96 MiB state vs HMT v2.2 52-160 MiB over 4K-128K); compare v2.2 against SWA-2K, SWA-8K
+  and SWA-16K, claims only vs regime-trained SWA with similar or larger memory, per-length memory table reported.
+* SWA-16K at 128K could OOM (16Kx32K score block) -> kernel uses <=2048-row query blocks (verified vs dense ref).
+* Efficiency bench: wrong specs, HMT peak undercounted (previous rep's state alive), peak driven by implementation
+  choices -> exact pre-registered specs, weights-only baseline + full freeing between reps, persistent state before
+  decoding reported as the primary matching metric.
+* Pre-registration: hmt2/preregistered.json committed before any HMT test-split evaluation; eval_ruler refuses
+  ad-hoc specs on data_tag=test, eval_longbench refuses them unless --dev; no picking variants on test.
+  v2.2-lite (top-2 heads, 12 chunks) is pre-registered as a memory-capped variant (state <= SWA-8K up to 128K).
+* Report reads only results/ruler_test, asserts data_tag/limit/n=400, shows CIs, OOM counts, paired HMT-minus-SWA CIs.
+* Disclosures: evidence-label teacher forcing (tf 0.5) and evidence labels for head ranking; HMT ~2x training compute
+  per step and 10x LR on its 2.6M extra params; 6 narrativeqa stories overlap PG19 train shards -> excluded.
+* Training meta.json now records the git hash.

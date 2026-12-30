@@ -350,7 +350,10 @@ def main():
 def save(model, args, cfg, ckpt_dir, step):
     sd = {k: v.detach().to(torch.bfloat16).cpu() for k, v in model.state_dict().items()}
     torch.save(sd, os.path.join(ckpt_dir, "model.pt"))
-    json.dump({"backbone": args.backbone, "mode": args.mode, "step": step, "swa_window": args.swa_window,
+    import subprocess
+    sha = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
+                         capture_output=True, text=True).stdout.strip()
+    json.dump({"backbone": args.backbone, "mode": args.mode, "step": step, "swa_window": args.swa_window, "git": sha,
                "hmt": cfg.to_dict() if args.mode == "hmt" else None, "args": vars(args)},
               open(os.path.join(ckpt_dir, "meta.json"), "w"), indent=1)
     print(f"saved {ckpt_dir} @ step {step}", flush=True)

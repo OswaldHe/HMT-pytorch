@@ -83,8 +83,10 @@ def load_samples(root, lengths, tasks, limit=None):
 def run(args):
     import torch
     from hmt2.infer import EvalModel
-    spec = json.loads(args.spec)
+    spec = resolve_spec(args)
     tok_name = args.tokenizer or spec.get("backbone")
+    if args.prereg:
+        assert args.data_tag == "test", "pre-registered specs are evaluated on the held-out test split"
     if spec.get("ckpt") and not args.tokenizer:
         tok_name = json.load(open(os.path.join(spec["ckpt"], "meta.json")))["backbone"]
     items = load_samples(data_root(tok_name, args.data_tag), args.lengths, args.tasks, args.limit)
@@ -194,6 +196,20 @@ def score(args):
     return table
 
 
+def FINAL_REQUIRES_PREREG(args):
+    return args.data_tag == "test"
+
+
+def resolve_spec(args):
+    """Final (test / LongBench) evaluations must use a pre-registered spec (hmt2/preregistered.json)."""
+    prereg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "preregistered.json")))
+    if args.prereg:
+        return prereg[args.prereg]
+    if FINAL_REQUIRES_PREREG(args):
+        raise SystemExit("final evaluation requires --prereg NAME (ad-hoc --spec refused)")
+    return json.loads(args.spec)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["prepare", "run", "score"])
@@ -207,6 +223,7 @@ def main():
     p.add_argument("--out", default=None)
     p.add_argument("--rank", type=int, default=0)
     p.add_argument("--world", type=int, default=1)
+    p.add_argument("--prereg", default=None, help="name of a frozen spec in hmt2/preregistered.json")
     p.add_argument("--max_bs", type=int, default=16)
     p.add_argument("--batch_tokens", type=int, default=160000)
     p.add_argument("--data_tag", default="", help='"" = dev set (seed 42); "test" = held-out test set')
