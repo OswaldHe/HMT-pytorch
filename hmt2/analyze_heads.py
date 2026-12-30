@@ -26,6 +26,7 @@ val = pickle.load(open(os.path.join(os.environ["HMT_WORK"], "data/train", bbname
 c = m.model.cfg.episodic_chunk
 probe = m.model.probe
 hits, n = None, 0
+store = []  # (per-head chunk scores [H_total, n_ch], targets)
 for name in a.sets:
     for smp in val[name]:
         P = smp["prompt_len"]
@@ -38,7 +39,7 @@ for name in a.sets:
         if not tgt:
             continue
         n += 1
-        res = []
+        res, per_head = [], []
         for li in range(probe.n):
             K = torch.cat(akeys[li], 0).float()
             Q = Qs[li].float()
@@ -51,11 +52,29 @@ for name in a.sets:
                 ch = torch.nn.functional.pad(mass, (0, nch * c - T)).view(nch, c).sum(-1)
                 top = ch.topk(min(a.k, nch)).indices.tolist()
                 res.append(float(all(t in top for t in tgt)))
+                per_head.append(ch.cpu())
         names = [f"{li}:{h}" for li in range(probe.n) for h in range(torch.cat(akeys[li], 0).shape[1])]
+        store.append((torch.stack(per_head), tgt))
         hits = res if hits is None else [x + y for x, y in zip(hits, res)]
 rates = {nm: round(hv / n, 3) for nm, hv in zip(names, hits)}
 print("n samples", n)
 for k_, v in sorted(rates.items(), key=lambda x: -x[1]):
     print(k_, v)
+order = [names.index(k_) for k_, _ in sorted(rates.items(), key=lambda x: -x[1])]
+combo = {}
+for nh in [1, 2, 3, 4, 6, 8, 12, 16, 24, 32]:
+    if nh > len(order):
+        break
+    sel = order[:nh]
+    h = 0
+    for ch_all, tgt in store:
+        sc = ch_all[sel].sum(0)
+        top = sc.topk(min(a.k, sc.numel())).indices.tolist()
+        h += float(all(t in top for t in tgt))
+    combo[nh] = round(h / n, 3)
+print("combined top-n heads recall@k:", combo)
+best = max(combo, key=lambda x: (combo[x], -x))
+print("chosen n_heads:", best, "heads:", ",".join(names[i] for i in order[:best]))
 if a.out:
-    json.dump({"n": n, "recall_at_k": rates, "k": a.k, "sets": a.sets}, open(a.out, "w"), indent=1)
+    json.dump({"n": n, "recall_at_k": rates, "k": a.k, "sets": a.sets, "combined": combo, "chosen_n": best,
+               "chosen_heads": ",".join(names[i] for i in order[:best])}, open(a.out, "w"), indent=1)
