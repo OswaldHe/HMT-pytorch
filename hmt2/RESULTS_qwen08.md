@@ -1,6 +1,14 @@
 # HMT v2 results (held-out splits)
 
-## RULER NIAH test split (seed 7, 50 samples/task, avg of 8 tasks, 95% CI)
+### backbone: gdn
+## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
+
+| model | git | 4K | 8K | 16K | 32K | 64K | 128K | OOM |
+|---|---|---|---|---|---|---|---|---|
+| gdn_hmt_v22 | c2118fb | 57.8 [56,60] | 50.8 [48,53] | 53.0 [50,56] | 45.7 [43,48] | 50.7 [48,53] | 46.1 [43,49] | 0 |
+
+### backbone: q08
+## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
 
 | model | git | 4K | 8K | 16K | 32K | 64K | 128K | OOM |
 |---|---|---|---|---|---|---|---|---|
