@@ -52,6 +52,7 @@ def parse():
     p.add_argument("--save_every", type=int, default=0)
     p.add_argument("--val_limit", type=int, default=0, help="cap samples per validation set (0 = all)")
     p.add_argument("--zero1", action="store_true", help="shard AdamW states across ranks (ZeRO-1; identical math)")
+    p.add_argument("--summary_mb", type=int, default=16, help="segments per summary forward (memory only)")
     p.add_argument("--swa_window", type=int, default=0, help="base mode: sliding-window attention baseline (window)")
     p.add_argument("--micro_bs", type=int, default=1, help="HMT: max samples per segment-synchronous micro-batch")
     p.add_argument("--micro_tokens", type=int, default=49152, help="HMT: max tokens per micro-batch")
@@ -244,7 +245,10 @@ def main():
             g["base_lr"] = src["base_lr"]
     else:
         opt = torch.optim.AdamW(groups, betas=(0.9, 0.95), weight_decay=args.wd, fused=True)
-    dmodel = DDP(model, device_ids=[local], find_unused_parameters=False)
+    if args.mode == "hmt":
+        model.summary_mb = args.summary_mb
+    # gradient_as_bucket_view: grads live in DDP's buckets (no second copy) -- memory only, identical math
+    dmodel = DDP(model, device_ids=[local], find_unused_parameters=False, gradient_as_bucket_view=True)
 
     n_params = sum(p.numel() for p in model.parameters())
     n_hmt = sum(p.numel() for p in hmt_params)

@@ -388,7 +388,7 @@ class HMT(nn.Module):
         B = emb.shape[0]
         n_seg = len(bounds)
         m = max(cfg.num_mem, 1)
-        S = self.summaries(emb, bounds)
+        S = self.summaries(emb, bounds, mb=getattr(self, "summary_mb", 16))
         if self.carrier is not None:
             self.carrier.reset()
         cache, hid, keys = [], [], []
