@@ -148,3 +148,21 @@ Memory-matched verdict: v2.2 - SWA-8K (>= v2.2 state up to 32K): +3.6/+2.0(ns)/+
 state at 64-128K): +53.0/+70.2. v2.2-lite - SWA-8K: +2.6/-7.4/+40.1/+52.0/+53.8/+68.7. Paper HMT loses to its matched
 SWA-2K at every length (-8 .. -20): the hybrid's recurrent state carried by SWA matters more than one memory vector.
 Pending: efficiency, LongBench, SSM pairs.
+
+## Efficiency (MI210, Qwen3.5-0.8B, prefill + 32 decode tokens; results/efficiency/qwen08.json)
+Bug found by the benchmark: the carried GDN conv state was a *view* of each layer's full conv input (kept ~26 MB x 18
+layers alive per segment) -> copied (outputs identical). HMT state includes episodic keys (held until the query).
+| state MB (persistent, before decoding) | 8K | 16K | 32K | 64K | 128K | 256K |
+|---|---|---|---|---|---|---|
+| full attention (chunked prefill) | 137 | 238 | 439 | 842 | 1647 | 3258 |
+| SWA-2K / SWA-8K / SWA-16K | 49/137/137 | 49/137/238 | 49/137/238 | 49/137/238 | 49/137/238 | 49/137/238 |
+| HMT faithful | 51 | 50 | 50 | 51 | 51 | 51 |
+| HMT v2.2 | 98 | 102 | 116 | 147 | 192 | 298 |
+| HMT v2.2-lite | 87 | 89 | 97 | 109 | 134 | 177 |
+Latency at 128K / 256K: full 17.8 / 56.5 s; SWA-8K 7.6 / 14.1; SWA-16K 8.8 / 16.7; HMT v2.2 8.5 / 15.7 s.
+Peak extra memory at 128K: full 6.1 GB; SWA-8K 0.80; SWA-16K 1.05; HMT v2.2 1.30 (16-segment summary micro-batch).
+
+## LongBench (16 EN tasks, contaminated items excluded)
+| model | single-doc | multi-doc | summ | few-shot | synthetic | code | avg |
+|---|---|---|---|---|---|---|---|
+| HMT v2.2 | 25.46 | 25.35 | 23.21 | 59.17 | 5.00 | 31.38 | 29.52 |
