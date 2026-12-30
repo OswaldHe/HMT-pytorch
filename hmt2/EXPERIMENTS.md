@@ -81,3 +81,26 @@ lexical retrieval fully removed, never evaluated). Findings and actions:
   SWA keeps only W keys.
 * Provenance: every eval writes `meta.json` (git hash, dirty flag, resolved config); unknown overrides now raise.
 * Report averages only over common cells; zero-shot full-attention RULER added as reference.
+
+## Iteration: attention-guided episodic recall (v2.2), 2026-12-29 ~23:00
+User guidance: lexical retrieval = reward hacking (removed, never evaluated); Qwen target = beat memory-matched SWA (not
+full attention); SSM target = beat the SSM itself.
+
+DEV results (RULER seed-42 dev split, 5 samples/task, avg of 8 tasks; diagnostics only):
+| config | 8K | 32K | 128K | recall_hit (8/32/128K) |
+|---|---|---|---|---|
+| v2c, learned dense retriever (as trained) | 81.9 | 49.4 | 22.5 | 54/49/18 |
+| v2c + probe, 6 attn layers (training-free swap) | 87.5 | 73.1 | 60.6 | 58/71/57 |
+| v2c + probe, last 2 attn layers | 89.4 | 46.9 | 49.4 | 59/45/45 |
+| v2.1 + probe, 6 layers (12 kv heads, bf16) | 95.0 | 80.6 | 65.6 | 66/81/61 |
+| v2.1 + probe, 4 heads (3:1,5:1,2:0,5:0) int8 | 95.0 | 86.2 | 83.1 | 66/86/79 |
+
+* Learned dense retriever does not transfer beyond the synthetic templates; the backbone's own attention (content
+  dims of pre-RoPE q/k; Qwen3.5 rotates only 25% of each head) retrieves far better without new parameters.
+* Head subset chosen on TRAINING-distribution synthetic val data only (hmt2/analyze_heads.py, 88 samples, recall@12
+  per kv head: 3:1 .966, 5:1 .966, 2:0 .955, 5:0 .92 ... 0:0 .33); weak heads add noise -> 4 heads beat 12 heads.
+* Probe key memory: 4 kv heads x 192 dims int8 + fp16 scales ~ 0.78 KB/token vs 12 KB/token full KV cache.
+* v2.1 final val: synth exact 100/98/100%, pg19 2.94-2.97, longalign 1.39 (best HMT variant).
+* SWA-2K FT (memory match of original HMT): val synth exact 23/12.5/4% == faithful HMT.
+* v2.2 = v2.1 + probe selection (4 heads, int8), dense retriever off, trained from the base model (same budget).
+* Reviewer #2 launched on the diff since review #1 before any held-out evaluation of v2.2.
