@@ -12,9 +12,9 @@ HEADS=$(python -c "import json; print(json.load(open('$HMT_WORK/results/probe_he
 echo "GKA probe heads: $HEADS"
 torchrun --nproc_per_node 2 --master_port $((29500 + RANDOM % 1000)) -m hmt2.train \
   --backbone $HMT_WORK/models/gka-1.3B-from-gdn-init --init_ckpt $HMT_WORK/ckpt/gka_prime \
-  --data $HMT_WORK/data/train/m-a-p__1.3B-100B-GatedDeltaNet-pure_L16384 --mode hmt --run gka_hmt_v22 \
+  --data $HMT_WORK/data/train/m-a-p__1.3B-100B-GatedDeltaNet-pure_L16384 --mode hmt --run gka_hmt_v23 \
   --steps 300 --global_bs 16 --lr 2e-5 --hmt_lr 2e-4 --eval_every 100 \
   --hmt.segment_len 2048 --hmt.num_mem 8 --hmt.num_sensory 32 --hmt.mem_norm true --hmt.recall_norm true \
   --hmt.query_full true --hmt.episodic_topk 24 --hmt.episodic_chunk 128 --hmt.episodic_tf 0.5 --hmt.episodic_loss 0.0 \
   --hmt.carry_state true --hmt.carry_clean true --hmt.episodic_neighbors 1 --hmt.episodic_merge true \
-  --hmt.episodic_attn 24 --hmt.episodic_attn_int8 true --hmt.episodic_attn_heads "$HEADS"
+  --hmt.episodic_attn 24 --hmt.episodic_attn_int8 true --hmt.episodic_place before_query --hmt.episodic_attn_heads "$HEADS"
