@@ -30,18 +30,34 @@ For segment n (length L, k sensory tokens, 1 memory token):
 Segments are right-aligned over the prompt (question in the final segment); answers are appended to the final
 segment as at generation time.  Full BPTT through all segments of a sample.
 
-## v2 extensions (all flags in `HMTConfig`)
+## v2 extensions (all flags in `HMTConfig`; final recipe = "v2.2")
 
-* `episodic_topk/episodic_chunk/episodic_dim`: **episodic recall**. Token-level keys `k_t = E_k h_t` for every past
-  token; the query segment's summary gives `q = E_q S`; past chunks are scored by max-sim and the raw tokens of the
-  top-k chunks are re-read in the query segment (`[P || sep c_1 .. sep c_k || sensory || H_n]`).  Supervised
-  retrieval loss where evidence positions are known + scheduled teacher forcing of the evidence chunk.
-* `query_full`: the query segment's summary reads the whole segment (the question is at its end).
-* `mem_norm`: re-normalise memory embeddings (final-layer hidden states) to the input-embedding scale.
-* `num_mem > 1`: multi-token memory.
-* `carry_state`: hybrid/SSM backbones carry recurrent state across segments.
+* **Episodic recall, attention-guided** (`episodic_topk/_chunk/_neighbors/_merge`, `episodic_attn*`, `probe.py`):
+  every past token keeps a compact *content key* taken from the backbone's own attention heads (pre-RoPE key dims
+  that are not rotated: Qwen3.5 rotates only 25% of each head; for recurrent backbones the delta-rule q/k). At the
+  query (final) segment the queries of the last prompt tokens rank past 128-token chunks by softmax attention mass;
+  the raw tokens of the top chunks (+ their successor chunk, merged into contiguous spans) are re-read inside the
+  final segment. No new parameters for retrieval; heads are chosen on training-distribution data
+  (`analyze_heads.py`); keys stored int8 (~0.78 KB/token for Qwen3.5-0.8B vs 12 KB/token full KV cache).
+  The earlier learned dense retriever (`eq/ek`, supervised on synthetic evidence) is kept as an option but does not
+  transfer beyond its training templates.
+* **Carried recurrent state** (`carry_state`, `state.py`): hybrid/SSM backbones keep their GDN/KDA/GKA state across
+  segments (with gradient); `carry_clean` makes memory/sensory positions read-only for the recurrence.
+* `query_full`, `mem_norm`, `recall_norm`, `num_mem > 1`: query segment summary over the whole segment, normalised
+  memory re-injection, cosine soft recall, multi-token memory.
 
-## Fairness protocol
+Attention stays bounded (segment 2K + <=3K re-read tokens); memory that grows with context = token ids + compact keys.
+
+## Fairness / anti-reward-hacking protocol
+
+* Targets: standard/hybrid model -> beat sliding-window attention (SWA) with similar or larger inference memory
+  (SWA models are fine-tuned with their window: SWA-2K, SWA-8K; full-attention FT is a reference only).
+  SSMs -> beat the SSM itself (same fine-tuning).
+* RULER dev split (seed 42) for development; **held-out test split** (`data_tag=test`, seed 7, 50 samples/task) only
+  for methods frozen in `preregistered.json` (evaluators refuse ad-hoc specs there and on LongBench).
+* Every algorithm iteration ends with an independent reviewer subagent audit (see EXPERIMENTS.md); no lexical /
+  benchmark-specific mechanisms; contaminated LongBench items excluded; provenance (git hash, resolved config) logged.
+
 
 * Same backbone, same training samples in the same order, same number of optimizer steps/tokens, same LR for the
   backbone. Only the model wrapper differs.
