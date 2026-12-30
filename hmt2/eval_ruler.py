@@ -86,7 +86,7 @@ def run(args):
     spec = resolve_spec(args)
     tok_name = args.tokenizer or spec.get("backbone")
     if args.prereg:
-        assert args.data_tag == "test", "pre-registered specs are evaluated on the held-out test split"
+        assert args.data_tag.startswith("test"), "pre-registered specs are evaluated on held-out test splits"
     if spec.get("ckpt") and not args.tokenizer:
         tok_name = json.load(open(os.path.join(spec["ckpt"], "meta.json")))["backbone"]
     items = load_samples(data_root(tok_name, args.data_tag), args.lengths, args.tasks, args.limit)
@@ -197,7 +197,7 @@ def score(args):
 
 
 def FINAL_REQUIRES_PREREG(args):
-    return args.data_tag == "test"
+    return args.data_tag.startswith("test")
 
 
 def resolve_spec(args):

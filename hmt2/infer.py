@@ -194,6 +194,8 @@ class EvalModel:
                 sd = {k[3:] if k.startswith("bb.") else k: v for k, v in sd.items() if not k.startswith(("mem_", "sum_", "wq.", "wk."))}
                 missing, unexpected = self.model.load_state_dict(sd, strict=False)
             missing = [m for m in missing if "rotary" not in m]
+            if self.mode == "hmt" and meta.get("mode") == "base":  # base checkpoint wrapped in (untrained) HMT
+                missing = [m for m in missing if m.startswith("bb.")]
             assert not unexpected, unexpected[:10]
             assert not missing, missing[:10]
         self.model.to(device=device, dtype=torch.bfloat16).eval()

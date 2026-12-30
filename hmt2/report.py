@@ -29,14 +29,14 @@ def _score(r):
     return sum(o.lower() in r["pred"].lower() for o in r["outputs"]) / len(r["outputs"])
 
 
-def load_ruler_test():
+def load_ruler_test(split="test"):
     out = {}
-    for d in sorted(glob.glob(os.path.join(RES, "ruler_test", "*"))):
+    for d in sorted(glob.glob(os.path.join(RES, "ruler_" + split, "*"))):
         name = os.path.basename(d)
         if name.startswith("_") or not os.path.exists(os.path.join(d, "scores.json")):
             continue
         meta = json.load(open(os.path.join(d, "meta.json")))
-        assert meta.get("data_tag") == "test" and meta.get("limit") is None, (name, meta.get("data_tag"))
+        assert meta.get("data_tag") == split and meta.get("limit") is None, (name, meta.get("data_tag"))
         rows = _rows(d)
         per = {}
         for r in rows:
@@ -58,12 +58,14 @@ def paired_ci(a, b, n_boot=2000, seed=0):
     return round(pt, 1), round(boots[int(0.025 * n_boot)], 1), round(boots[int(0.975 * n_boot)], 1)
 
 
-def main():
-    R = load_ruler_test()
-    md = ["# HMT v2 results (held-out splits)", ""]
+def backbone_of(name):
+    return name.split("_")[0]  # q08 / gdn / kda / gka
+
+
+def ruler_section(R, split, md):
     if R:
         lengths = sorted(set.intersection(*[set(v["per"]) for v in R.values()]))
-        md += ["## RULER NIAH test split (seed 7, 50 samples/task, avg of 8 tasks, 95% CI)", "",
+        md += [f"## RULER NIAH `{split}` split (50 samples/task, avg of 8 tasks, 95% CI)", "",
                "| model | git | " + " | ".join(f"{L // 1024}K" for L in lengths) + " | OOM |",
                "|---|---|" + "---|" * (len(lengths) + 1)]
         for name, v in R.items():
@@ -82,9 +84,25 @@ def main():
                    "| pair | " + " | ".join(f"{L // 1024}K" for L in lengths) + " |", "|---|" + "---|" * len(lengths)]
             for h in hmts:
                 for b in bases:
+                    if backbone_of(h) != backbone_of(b):  # only same-backbone (same tokenizer, same items) pairs
+                        continue
                     cells = [("%+.1f [%+.0f,%+.0f]" % paired_ci(R[h]["per"][L], R[b]["per"][L])) for L in lengths]
                     md.append(f"| {h} - {b} | " + " | ".join(cells) + " |")
             md.append("")
+
+
+def main():
+    md = ["# HMT v2 results (held-out splits)", ""]
+    for split in ["test", "test2"]:
+        R = load_ruler_test(split)
+        if R:
+            groups = {}
+            for n, v in R.items():
+                groups.setdefault(backbone_of(n), {})[n] = v
+            for g, RR in groups.items():
+                md.append(f"### backbone: {g}")
+                ruler_section(RR, split, md)
+
     def lb_item_scores(d):
         """per-item LongBench scores (official metrics, contaminated items excluded) -> {task: {idx: score}}"""
         import sys
