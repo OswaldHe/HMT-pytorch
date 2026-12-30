@@ -31,7 +31,8 @@ def convert(args):
     from safetensors.torch import load_file
     src_dir = snapshot_download(SRC)
     gcfg = json.load(open(os.path.join(src_dir, "config.json")))
-    cfg = GKAConfig(hidden_size=gcfg["hidden_size"], head_dim=gcfg["head_dim"], num_heads=gcfg["num_heads"],
+    split = max(1, gcfg["head_dim"] // 128)  # fla GKA kernels support head_dim <= 128: split each GDN head
+    cfg = GKAConfig(hidden_size=gcfg["hidden_size"], head_dim=gcfg["head_dim"] // split, num_heads=gcfg["num_heads"] * split,
                     expand_v=gcfg.get("expand_v", 1), num_hidden_layers=gcfg["num_hidden_layers"],
                     hidden_ratio=gcfg.get("hidden_ratio", 4), intermediate_size=gcfg.get("intermediate_size"),
                     vocab_size=gcfg["vocab_size"], conv_size=gcfg.get("conv_size", 4), norm_eps=gcfg["norm_eps"],
@@ -43,6 +44,13 @@ def convert(args):
     for f in sorted(glob.glob(os.path.join(src_dir, "*.safetensors"))):
         sd.update(load_file(f))
     sd = {k: v for k, v in sd.items() if not k.endswith("attn.D")}
+    if split > 1:
+        for k in list(sd):
+            if k.endswith(("attn.a_proj.weight", "attn.b_proj.weight", "attn.A_log", "attn.dt_bias")):
+                sd[k] = sd[k].repeat_interleave(split, dim=0)   # per-head gates -> each sub-head
+            elif k.endswith("attn.o_norm.weight"):
+                sd[k] = sd[k].view(split, -1).mean(0)           # per-head-dim norm weight of the smaller heads
+    print(f"head split x{split}: {gcfg['num_heads']}x{gcfg['head_dim']} -> {cfg.num_heads}x{cfg.head_dim}")
     tgt = model.state_dict()
     with torch.no_grad():
         for n, p in tgt.items():

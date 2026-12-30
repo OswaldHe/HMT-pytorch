@@ -174,6 +174,8 @@ class StateCarrier:
                     conv, rec = self.cur[li]
                     L.conv_states[0] = F.pad(conv, (L.conv_states[0].shape[-1] - conv.shape[-1], 0)).to(L.conv_states[0].dtype)
                     L.recurrent_states[0] = rec.to(L.recurrent_states[0].dtype)
+                    if torch.is_tensor(getattr(L, "cumulative_length_linear", None)):
+                        L.cumulative_length_linear = torch.zeros_like(L.cumulative_length_linear)
                 else:
                     L.keys = L.keys[:, :, :0]
                     L.values = L.values[:, :, :0]

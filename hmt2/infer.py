@@ -50,7 +50,8 @@ def _merge_hf_caches(caches, lens):
                 if hasattr(L0, a):
                     setattr(L, a, dict(getattr(L0, a)))
             if torch.is_tensor(getattr(L0, "cumulative_length_linear", None)):
-                L.cumulative_length_linear = L0.cumulative_length_linear.clone()
+                # token counter drives cache_position / mask alignment: use the padded (merged) length
+                L.cumulative_length_linear = torch.full_like(L0.cumulative_length_linear, Tm)
         elif hasattr(L0, "keys") and torch.is_tensor(L0.keys):
             L.keys = torch.cat([F.pad(x.keys, (0, 0, Tm - n, 0)) for x, n in zip(Ls, lens)], 0)
             L.values = torch.cat([F.pad(x.values, (0, 0, Tm - n, 0)) for x, n in zip(Ls, lens)], 0)

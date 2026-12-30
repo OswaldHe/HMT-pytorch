@@ -24,8 +24,10 @@ eval outputs in `$HMT_WORK/results/{ruler,longbench}/<run>/` (`HMT_WORK=/home/os
 ## Runs
 | run | model | status | notes |
 |---|---|---|---|
-| q08_base_ft | Qwen3.5-0.8B, full-context FT | running | synth loss ~0.01 within 50 steps (full attention solves KV retrieval) |
-| q08_hmt_faithful_L2k | HMT paper config (L=2048, 1 mem, 32 sensory, N=400, 50-step stage 1) | running | val@125: synth exact 23/12.5/4% (8/16/32K) ~= what a 2K window sees; pg19 3.03 vs 2.91 base; longalign 1.58 vs 1.27; soft-recall CE ~27 (saturated softmax) |
+| q08_base_ft | Qwen3.5-0.8B, full-context FT | done | final val: synth exact 100/98/98% (8/16/32K), pg19 2.84-2.88, longalign 1.22 |
+| q08_hmt_faithful_L2k | HMT paper config (L=2048, 1 mem, 32 sensory, N=400, 50-step stage 1) | done | final val: synth exact 23/12.5/4%, pg19 2.95-2.98, longalign 1.55. val@125: synth exact 23/12.5/4% (8/16/32K) ~= what a 2K window sees; pg19 3.03 vs 2.91 base; longalign 1.58 vs 1.27; soft-recall CE ~27 (saturated softmax) |
+
+| q08_hmt_v2c_L2k | v2 + carried GDN state: 8 mem (normed), recall_norm, query_full, episodic top-16x128 (4 heads, tf 0.5, loss 1.0), L=2048 | running | val@125: synth exact 94/88/92% (8/16/32K), ep_hit 98-100%, pg19 3.08, longalign 1.50; ~29 s/step on 2 GPUs |
 
 ## Observations / decisions
 1. Faithful HMT recall query = summary of the *first half* of the final segment, which for QA/NIAH is haystack, not
@@ -36,3 +38,10 @@ eval outputs in `$HMT_WORK/results/{ruler,longbench}/<run>/` (`HMT_WORK=/home/os
    protocol), at lengths where full attention degrades, or on pure-SSM backbones.
 3. Faithful HMT's soft recall logits (raw dot products of final-layer states / sqrt(d)) saturate -> v2 `recall_norm`.
 4. Episodic scores need cosine normalisation (raw dot products of final-layer states gave init loss 12.7 vs log(#chunks)=5).
+5. Carried GDN state alone (untrained HMT params) drops the LM loss of a synthetic sample from 1.75 to 0.60 ->
+   the hybrid's recurrent layers are a strong free memory channel; layer-level split-vs-full test: 0.3-0.5% (bf16).
+6. KDA backbone: upstream fla chunk_kda vs remote torch path 1.1% rel err; carried state 1.1%; PG19 loss keeps
+   improving to 8K (2.93/2.76/2.63 at 2/4/8K) despite 4K training.
+7. fla GKA kernels need head_dim <= 128 -> GDN-1.3B's 8x256 heads are split into 16x128 when priming GKA.
+8. Eval decoding: per-sample prefill + merged-cache batched decode; HF hybrid cache position counter must be set to the
+   merged length (and 0 for carried-state caches) -> batched == per-sample greedy outputs (12/12 identical).

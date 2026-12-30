@@ -57,8 +57,8 @@ class Backbone(nn.Module):
                  trust_remote_code=False):
         super().__init__()
         self.name = name
-        cfg = AutoConfig.from_pretrained(name, trust_remote_code=True)
-        self.model_type = getattr(cfg, "model_type", "")
+        from transformers import PretrainedConfig
+        self.model_type = PretrainedConfig.get_config_dict(name)[0].get("model_type", "")
         kwargs = dict(dtype=dtype)
         if self.model_type.startswith("qwen3_5"):
             kwargs["attn_implementation"] = attn_impl
