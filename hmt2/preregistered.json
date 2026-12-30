@@ -65,5 +65,18 @@
   "ckpt": "/home/oswaldhe/hmt_work/ckpt/gka_prime",
   "mode": "base"
  },
- "_note_ssm": "SSM targets: HMT must beat the SSM itself (same 300-step fine-tuning). Probe heads chosen on training-distribution synthetic val by the fixed rule (best combined recall@12, ties -> fewer heads): GDN 5:6, KDA 9:11,22:2,9:12; GKA chosen after priming by the same rule. Registered 2026-12-30 03:00 before any SSM evaluation."
+ "_note_ssm": "SSM targets: HMT must beat the SSM itself (same 300-step fine-tuning). Probe heads chosen on training-distribution synthetic val by the fixed rule (best combined recall@12, ties -> fewer heads): GDN 5:6, KDA 9:11,22:2,9:12; GKA chosen after priming by the same rule. Registered 2026-12-30 03:00 before any SSM evaluation.",
+ "gdn_hmt_v23": {
+  "ckpt": "/home/oswaldhe/hmt_work/ckpt/gdn_hmt_v23",
+  "mode": "hmt"
+ },
+ "kda_hmt_v23": {
+  "ckpt": "/home/oswaldhe/hmt_work/ckpt/kda_hmt_v23",
+  "mode": "hmt"
+ },
+ "gka_hmt_v23": {
+  "ckpt": "/home/oswaldhe/hmt_work/ckpt/gka_hmt_v23",
+  "mode": "hmt"
+ },
+ "_note_v23": "v2.3-SSM = v2.2 recipe + episodic_place=before_query (re-read spans inserted just before the last 64 prompt tokens; recency for recurrent readers), trained from the base SSM with the same 300-step budget. Decided on the RULER dev split (training-free check on gdn_hmt_v22: 128K 39.7->58.1, 32K 46.2->56.2, 8K 53.8->47.2). Disclosure: the reading-failure diagnosis was first noticed on gdn_hmt_v22's test-split outputs (high recall_hit, low accuracy). Registered 2026-12-30 15:00 before any v2.3 training/evaluation."
 }
