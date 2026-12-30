@@ -57,9 +57,7 @@ Attention stays bounded (segment 2K + <=3K re-read tokens); memory that grows wi
   for methods frozen in `preregistered.json` (evaluators refuse ad-hoc specs there and on LongBench).
 * Every algorithm iteration ends with an independent reviewer subagent audit (see EXPERIMENTS.md); no lexical /
   benchmark-specific mechanisms; contaminated LongBench items excluded; provenance (git hash, resolved config) logged.
-
-
 * Same backbone, same training samples in the same order, same number of optimizer steps/tokens, same LR for the
   backbone. Only the model wrapper differs.
-* Evaluation: identical prompts and decoding. Baselines are reported both with **full context** and with a
-  **context window equal to HMT's** (middle truncation, LongBench-style), which is the HMT paper's protocol.
+* Evaluation: identical prompts and greedy decoding for all models; SWA baselines use the blockwise kernel in `swa.py`
+  (recurrent layers untouched), full attention processes the whole input (reference).
