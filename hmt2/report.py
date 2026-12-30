@@ -85,6 +85,29 @@ def main():
                     cells = [("%+.1f [%+.0f,%+.0f]" % paired_ci(R[h]["per"][L], R[b]["per"][L])) for L in lengths]
                     md.append(f"| {h} - {b} | " + " | ".join(cells) + " |")
             md.append("")
+    def lb_item_scores(d):
+        """per-item LongBench scores (official metrics, contaminated items excluded) -> {task: {idx: score}}"""
+        import sys
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "longbench"))
+        from hmt2.eval_longbench import CONTAMINATED
+        from metrics import (qa_f1_score, rouge_score, classification_score, retrieval_score, count_score,
+                             code_sim_score)
+        d2m = {"narrativeqa": qa_f1_score, "qasper": qa_f1_score, "multifieldqa_en": qa_f1_score,
+               "hotpotqa": qa_f1_score, "2wikimqa": qa_f1_score, "musique": qa_f1_score, "gov_report": rouge_score,
+               "qmsum": rouge_score, "multi_news": rouge_score, "trec": classification_score, "triviaqa": qa_f1_score,
+               "samsum": rouge_score, "passage_retrieval_en": retrieval_score, "passage_count": count_score,
+               "lcc": code_sim_score, "repobench-p": code_sim_score}
+        out = {}
+        for r in _rows(d):
+            t = r["task"]
+            if (t, r["idx"]) in CONTAMINATED:
+                continue
+            pred = r["pred"]
+            if t in ["trec", "triviaqa", "samsum"]:
+                pred = pred.lstrip("\n").split("\n")[0]
+            out.setdefault(t, {})[r["idx"]] = max(d2m[t](pred, gt, all_classes=r["all_classes"]) for gt in r["answers"])
+        return out
+
     lb = {}
     for f in sorted(glob.glob(os.path.join(RES, "longbench", "*", "scores.json"))):
         name = os.path.basename(os.path.dirname(f))
@@ -96,6 +119,22 @@ def main():
         for name, v in lb.items():
             md.append(f"| {name} | " + " | ".join(f"{v['categories'].get(c, float('nan')):.2f}" for c in LB_CATS)
                       + f" | {v['avg']:.2f} |")
+        items = {n: lb_item_scores(os.path.join(RES, "longbench", n)) for n in lb}
+        hm = [n for n in lb if "hmt" in n]
+        bs = [n for n in lb if "hmt" not in n]
+        if hm and bs:
+            md += ["", "Paired difference of the 16-task average (same items, 95% bootstrap CI):", ""]
+            for h in hm:
+                for b in bs:
+                    a_, b_ = items[h], items[b]
+                    tasks = sorted(set(a_) & set(b_))
+                    keys = {t: sorted(set(a_[t]) & set(b_[t])) for t in tasks}
+                    diff = {t: [a_[t][i] - b_[t][i] for i in keys[t]] for t in tasks}
+                    rng = random.Random(0)
+                    pt = 100 * sum(sum(v) / len(v) for v in diff.values()) / len(diff)
+                    bo = sorted(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in diff.values()) / len(diff)
+                                for _ in range(1000))
+                    md.append(f"* {h} - {b}: {pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]")
     eff = os.path.join(RES, "efficiency", "qwen08.json")
     if os.path.exists(eff):
         E = json.load(open(eff))

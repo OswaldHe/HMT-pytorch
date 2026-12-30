@@ -165,4 +165,8 @@ Peak extra memory at 128K: full 6.1 GB; SWA-8K 0.80; SWA-16K 1.05; HMT v2.2 1.30
 ## LongBench (16 EN tasks, contaminated items excluded)
 | model | single-doc | multi-doc | summ | few-shot | synthetic | code | avg |
 |---|---|---|---|---|---|---|---|
+| full attention FT (reference) | 25.85 | 20.56 | 23.27 | 59.63 | 2.25 | 36.64 | 29.11 |
+| SWA-8K FT (memory match) | 21.49 | 19.83 | 22.82 | 59.35 | 3.75 | 35.70 | 28.09 |
 | HMT v2.2 | 25.46 | 25.35 | 23.21 | 59.17 | 5.00 | 31.38 | 29.52 |
+Paired (same items) 16-task average: v2.2 - SWA-8K = +1.44 [+0.59, +2.31]; v2.2 - full attention = +0.42 [-0.43, +1.24].
+HMT gains on single/multi-doc QA (retrieval), loses on code completion (-4.3 vs SWA-8K; local file context matters).
