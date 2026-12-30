@@ -29,6 +29,18 @@ eval outputs in `$HMT_WORK/results/{ruler,longbench}/<run>/` (`HMT_WORK=/home/os
 
 | q08_hmt_v2c_L2k | v2 + carried GDN state: 8 mem (normed), recall_norm, query_full, episodic top-16x128 (4 heads, tf 0.5, loss 1.0), L=2048 | running | val@125: synth exact 94/88/92% (8/16/32K), ep_hit 98-100%, pg19 3.08, longalign 1.50; ~29 s/step on 2 GPUs |
 
+| q08_hmt_v21_L2k | v2c + carry_clean (memory/sensory read-only for GDN) + episodic neighbours (12 seeds +1 successor = 24 chunks) + span merge | running | targets v2c's worse PG19 loss and needles split across chunk boundaries |
+
+### RULER NIAH (25 samples/task, avg of 8 tasks)
+| model | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| base FT, full attention | 97.9 | 96.9 | 96.0 | 94.8 | 90.6 | 90.4 |
+| HMT faithful (L=2K) | 56.2 | 26.8 | 15.4 | 7.4 | 2.2 | 1.5 |
+
+Full attention's weak tasks: multivalue (64-87%), multiquery (80-96%), multikey_3 at 64K+ (84-88%).
+Faithful HMT ~ fraction of needles inside the last segment -> its 1-vector memory carries no retrievable detail.
+Eval latency at 128K: full attention ~19 s/sample, faithful HMT ~7 s/sample (MI210, 0.8B).
+
 ## Observations / decisions
 1. Faithful HMT recall query = summary of the *first half* of the final segment, which for QA/NIAH is haystack, not
    the question -> recall cannot be query-driven; one 1024-d memory per 2K segment cannot store exact needles.
@@ -45,3 +57,9 @@ eval outputs in `$HMT_WORK/results/{ruler,longbench}/<run>/` (`HMT_WORK=/home/os
 7. fla GKA kernels need head_dim <= 128 -> GDN-1.3B's 8x256 heads are split into 16x128 when priming GKA.
 8. Eval decoding: per-sample prefill + merged-cache batched decode; HF hybrid cache position counter must be set to the
    merged length (and 0 for carried-state caches) -> batched == per-sample greedy outputs (12/12 identical).
+9. v2c PG19 loss (3.03 @250) worse than faithful (2.95) despite seeing the full history through the GDN state ->
+   hypothesis: memory (2x8) and duplicated sensory tokens are *written* into the carried recurrence each segment,
+   perturbing pretrained dynamics. v2.1 `carry_clean`: those positions are read-only (beta=0, g=0) for GDN layers in
+   non-final segments; conv state from the last real tokens (test: state unchanged up to 1.5% bf16).
+10. User guidance (2026-12-29 ~17:30): v2 may be less efficient than HMT but must stay faster / lighter than full
+   attention; prioritise output quality and benchmarking.

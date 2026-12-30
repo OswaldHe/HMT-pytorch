@@ -100,15 +100,32 @@ def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values
                        output_attentions=False, **kwargs):
     st_in = kwargs.pop("hmt_state_in", None)
     st_out = kwargs.pop("hmt_state_out", None)
+    wm = kwargs.pop("hmt_write_mask", None)
+    kwargs.pop("hmt_tail", None)
     if st_in is None and st_out is None:
         return self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=past_key_values,
                                       use_cache=use_cache, output_attentions=output_attentions, **kwargs)
     c = _LayerCache(self.layer_idx, st_in.get(self.layer_idx) if st_in else None)
-    out = self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=c, use_cache=True,
-                                 output_attentions=output_attentions, **kwargs)
+    self._hmt_wm = wm  # read by the write/decay projection hooks (set again on checkpoint recompute)
+    try:
+        out = self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=c, use_cache=True,
+                                     output_attentions=output_attentions, **kwargs)
+    finally:
+        self._hmt_wm = None
     if st_out is not None:
         st_out[self.layer_idx] = c.new
     return out[0], out[1], past_key_values
+
+
+def _readonly_hook(layer):
+    """Forward hook on a write-strength (b_proj) or decay (a_proj / f_proj) projection: at read-only positions the
+    pre-activation is pushed to -1e4, i.e. beta = sigmoid(.) -> 0 (no write) and decay -> 0 (state kept)."""
+    def hook(module, inp, out):
+        wm = getattr(layer, "_hmt_wm", None)
+        if wm is None or out.dim() != 3 or out.shape[1] != wm.shape[1]:
+            return out
+        return out.masked_fill((wm == 0)[..., None], -1e4)
+    return hook
 
 
 class StateCarrier:
@@ -134,6 +151,11 @@ class StateCarrier:
                 if not hasattr(mod, "_hmt_orig_forward"):
                     mod._hmt_orig_forward = mod.forward
                     mod.forward = _fla_layer_forward.__get__(mod)
+                    mod._hmt_wm = None
+                    for pn in ("b_proj", "a_proj", "f_proj"):
+                        sub = getattr(mod, pn, None)
+                        if isinstance(sub, torch.nn.Module):
+                            sub.register_forward_hook(_readonly_hook(mod))
                 self.layers.append(mod)
         self.cur = {}
         self.nxt = {}

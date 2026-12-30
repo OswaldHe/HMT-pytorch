@@ -260,7 +260,7 @@ def main():
 
     types = ["longalign", "synth", "pg19"]
     acc = torch.zeros(len(types), 2, device=device, dtype=torch.float64)
-    AUX = ["recall_acc", "recall_loss", "ep_loss", "ep_hit"]
+    AUX = ["recall_acc", "recall_loss", "ep_loss", "ep_hit", "dense_hit"]
     aux_acc = torch.zeros(len(AUX), 2, device=device, dtype=torch.float64)
     tok_count = 0
     n_mb_total = 0

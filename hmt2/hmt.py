@@ -53,6 +53,9 @@ class HMTConfig:
     episodic_heads: int = 1      # query/key heads; a chunk's score is the max over heads and its tokens
     episodic_neighbors: int = 0  # also re-read the next n chunks after each selected chunk (needles across boundaries)
     episodic_merge: bool = False # contiguous selected chunks form one span with a single separator
+    episodic_attn: int = 0       # >0: select chunks with the backbone's own q/k (last n attention layers), see probe.py
+    episodic_attn_q: int = 64    # queries = last n prompt tokens
+    episodic_attn_ctx: int = 512 # context of the query probe pass
     episodic_tf: float = 0.5     # teacher-forcing probability of the evidence chunk (training only)
     episodic_loss: float = 1.0   # weight of the supervised retrieval loss
     recall_loss: float = 0.0     # weight of a supervised loss on the soft (segment-level) recall
@@ -158,6 +161,10 @@ class HMT(nn.Module):
             self.ek = nn.Linear(d, de, bias=False)
             self.ep_sep = nn.Parameter(torch.randn(1, d) * std)
             self.ep_logit_scale = nn.Parameter(torch.tensor(math.log(10.0)))
+        self.probe = None
+        if cfg.episodic_attn > 0:
+            from hmt2.probe import AttnProbe
+            self.probe = AttnProbe(backbone, cfg.episodic_attn)
         self.carrier = None
         if cfg.carry_state:
             from hmt2.state import StateCarrier
@@ -171,7 +178,7 @@ class HMT(nn.Module):
         if self.carrier is None:
             return {}
         cfg = self.cfg
-        if cfg.carry_clean and inp is not None and not last and self.bb.family == "qwen3_5":
+        if cfg.carry_clean and inp is not None and not last:
             B, T = inp.shape[0], inp.shape[1]
             tail = cfg.num_mem if cfg.num_mem > 0 else 0
             wm = torch.ones(B, T, device=inp.device, dtype=inp.dtype)
@@ -235,7 +242,18 @@ class HMT(nn.Module):
         return P, logits
 
     # ------------------------------------------------------------------
-    def episodic(self, emb, S_last, keys, s_last, evidence=None):
+    def probe_queries(self, emb, p_end):
+        cfg = self.cfg
+        a = max(0, p_end - cfg.episodic_attn_ctx)
+        with torch.no_grad():
+            self.probe.mode = "q"
+            try:
+                self.bb.hidden(inputs_embeds=emb[:, a:p_end])
+            finally:
+                self.probe.mode = None
+        return [self.probe.buf[li][0, -cfg.episodic_attn_q:] for li in range(self.probe.n)]
+
+    def episodic(self, emb, S_last, keys, s_last, evidence=None, ids=None, p_end=None, akeys=None):
         """keys: [B, s_last, de] token keys of all past tokens.  Returns (raw_prefix, aux, loss)."""
         cfg = self.cfg
         B = emb.shape[0]
@@ -250,6 +268,13 @@ class HMT(nn.Module):
         if pad:
             sc = F.pad(sc, (0, pad), value=float("-inf"))
         ch = sc.view(B, n_ch, c).max(-1).values  # [B, n_ch]
+        sel = ch
+        if self.probe is not None and akeys is not None:
+            pe = p_end if p_end is not None else emb.shape[1]
+            with torch.no_grad():
+                Qs = self.probe_queries(emb, pe)
+                Ks = [torch.cat(kl, 0) for kl in akeys]
+                sel = self.probe.chunk_scores(Ks, Qs, c)[None]
         aux, loss = {}, None
         tgt = []
         if evidence is not None:
@@ -260,9 +285,12 @@ class HMT(nn.Module):
                 aux["ep_loss"] = loss.detach()
         nb = cfg.episodic_neighbors
         k = min(max(1, -(-cfg.episodic_topk // (1 + nb))), n_ch)  # seeds; neighbours fill the rest of the budget
-        top = ch[0].topk(k).indices.tolist()
+        top = sel[0][:n_ch].topk(k).indices.tolist()
         if tgt:
             aux["ep_hit"] = torch.tensor(float(all(t in top for t in tgt)), device=emb.device)
+            if sel is not ch:
+                dtop = ch[0].topk(k).indices.tolist()
+                aux["dense_hit"] = torch.tensor(float(all(t in dtop for t in tgt)), device=emb.device)
             if self.training and random.random() < cfg.episodic_tf:
                 for t in tgt:
                     if t not in top:
@@ -319,7 +347,7 @@ class HMT(nn.Module):
             return self.recall(S[:, i - 1], cache)
         return cache[-1], None
 
-    def _run(self, emb, bounds, evidence=None, rec_target=None, final=True):
+    def _run(self, emb, bounds, evidence=None, rec_target=None, final=True, ids=None, p_end=None):
         """Shared segment loop.  final=True processes the final segment (training); otherwise returns its input."""
         cfg = self.cfg
         B = emb.shape[0]
@@ -329,6 +357,7 @@ class HMT(nn.Module):
         if self.carrier is not None:
             self.carrier.reset()
         cache, hid, keys = [], [], []
+        akeys = [[] for _ in range(self.probe.n)] if self.probe is not None else None
         aux, extra_loss = {}, []
         for i, (s, e) in enumerate(bounds):
             last = i == n_seg - 1
@@ -341,7 +370,8 @@ class HMT(nn.Module):
                     extra_loss.append(cfg.recall_loss * rl)
             raw_prefix = None
             if last and cfg.episodic_topk > 0 and i > 0:
-                raw_prefix, ep_aux, ep_loss = self.episodic(emb, S[:, -1], torch.cat(keys, 1), s, evidence)
+                raw_prefix, ep_aux, ep_loss = self.episodic(emb, S[:, -1], torch.cat(keys, 1), s, evidence, ids, p_end,
+                                                            akeys)
                 aux.update(ep_aux)
                 if ep_loss is not None and self.training and cfg.episodic_loss > 0:
                     extra_loss.append(cfg.episodic_loss * ep_loss)
@@ -351,7 +381,16 @@ class HMT(nn.Module):
                     aux["init_cache"] = self.carrier.make_cache()
                 return inp, aux
             inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
-            h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw(inp, pre, last))
+            if self.probe is not None and not last:
+                self.probe.mode = "k"
+            try:
+                h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw(inp, pre, last))
+            finally:
+                if self.probe is not None:
+                    self.probe.mode = None
+            if self.probe is not None and not last:
+                for li in range(self.probe.n):
+                    akeys[li].append(self.probe.buf[li][0, pre:pre + (e - s)])
             hs = h[:, pre:pre + (e - s)]
             hid.append(hs)
             if not last:
@@ -379,7 +418,8 @@ class HMT(nn.Module):
         B, T = input_ids.shape
         bounds = segment_bounds(T, prompt_len if prompt_len is not None else T, cfg.segment_len, cfg.min_first_seg)
         emb = self.bb.embed(input_ids)
-        H, aux, extra = self._run(emb, bounds, evidence, rec_target)
+        H, aux, extra = self._run(emb, bounds, evidence, rec_target, ids=input_ids,
+                                  p_end=prompt_len if prompt_len is not None else T)
         loss, ntok, ncor = shifted_lm_loss(H, labels, self.bb.lm_head.weight)
         out = {"lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": len(bounds)}
         for x in extra:
@@ -430,6 +470,7 @@ class HMT(nn.Module):
         if self.carrier is not None:
             self.carrier.reset()
         cache, keys = [], [[] for _ in range(B)]
+        akeys = [[[] for _ in range(self.probe.n)] for _ in range(B)] if self.probe is not None else None
         hid = [[] for _ in range(B)]
         aux, extra = {}, []
         for i in range(n_seg):
@@ -460,7 +501,9 @@ class HMT(nn.Module):
                 n_raw = 0
                 if last and cfg.episodic_topk > 0:
                     raw, ep_aux, ep_loss = self.episodic(embs[b][None], S[b:b + 1, -1], torch.cat(keys[b], 0)[None], s_,
-                                                         samples[b].get("evidence"))
+                                                         samples[b].get("evidence"), samples[b]["ids"][None],
+                                                         samples[b]["prompt_len"],
+                                                         akeys[b] if akeys is not None else None)
                     parts.append(raw[0])
                     n_raw = raw.shape[1]
                     if ep_loss is not None:
@@ -493,7 +536,7 @@ class HMT(nn.Module):
                     mask[b, :p_] = 0
             ckw = {}
             if self.carrier is not None:
-                if cfg.carry_clean and not last and self.bb.family == "qwen3_5":
+                if cfg.carry_clean and not last:
                     tail = cfg.num_mem if cfg.num_mem > 0 else 0
                     wm = torch.ones(B, Tm, device=dev, dtype=x.dtype)
                     for b in range(B):
@@ -503,11 +546,20 @@ class HMT(nn.Module):
                     ckw = self.carrier.kwargs(write_mask=wm, tail=tail)
                 else:
                     ckw = self.carrier.kwargs()
-            h, _ = self.bb.hidden(inputs_embeds=x, attention_mask=mask, **ckw)
+            if self.probe is not None and not last:
+                self.probe.mode = "k"
+            try:
+                h, _ = self.bb.hidden(inputs_embeds=x, attention_mask=mask, **ckw)
+            finally:
+                if self.probe is not None:
+                    self.probe.mode = None
             for b in range(B):
                 o = pads[b] + pres[b]
                 hb = h[b, o:o + lens[b]]
                 hid[b].append(hb)
+                if self.probe is not None and not last:
+                    for li in range(self.probe.n):
+                        akeys[b][li].append(self.probe.buf[li][b, o:o + lens[b]])
                 if not last and cfg.episodic_topk > 0:
                     keys[b].append(self.ek(hb.to(self.ek.weight.dtype)))
             if not last:
@@ -540,4 +592,4 @@ class HMT(nn.Module):
         B, T = input_ids.shape
         bounds = segment_bounds(T, T, cfg.segment_len, cfg.min_first_seg)
         emb = LazyEmb(self.bb, input_ids)
-        return self._run(emb, bounds, final=False)
+        return self._run(emb, bounds, final=False, ids=input_ids, p_end=T)
