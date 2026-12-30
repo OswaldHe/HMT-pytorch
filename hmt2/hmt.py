@@ -249,11 +249,16 @@ class HMT(nn.Module):
         cfg = self.cfg
         a = max(0, p_end - cfg.episodic_attn_ctx)
         with torch.no_grad():
+            self.probe.buf = {}
             self.probe.mode = "q"
             try:
-                self.bb.hidden(inputs_embeds=emb[:, a:p_end])
+                # recurrent (fla) layers fuse their q/k/v convs when running cache-less -> use a cache so the
+                # per-projection convs (and the probe hooks) run
+                self.bb.hidden(inputs_embeds=emb[:, a:p_end], use_cache=self.bb.family != "qwen3_5")
             finally:
                 self.probe.mode = None
+        missing = [li for li in range(self.probe.n) if li not in self.probe.buf]
+        assert not missing, f"probe captured no queries for layers {missing}"
         return [self.probe.buf[li][0, -cfg.episodic_attn_q:] for li in range(self.probe.n)]
 
     def episodic(self, emb, S_last, keys, s_last, evidence=None, p_end=None, akeys=None):
@@ -279,6 +284,7 @@ class HMT(nn.Module):
             with torch.no_grad():
                 Qs = self.probe_queries(emb, pe)
                 sel = self.probe.chunk_scores(akeys, Qs, c)[None]
+                self.probe.last = (akeys, Qs)  # for analysis scripts (references only)
         aux, loss = {}, None
         tgt = []
         if evidence is not None:
@@ -390,6 +396,7 @@ class HMT(nn.Module):
                 return inp, aux
             inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
             if self.probe is not None and not last:
+                self.probe.buf = {}
                 self.probe.mode = "k"
             try:
                 h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw(inp, pre, last))
@@ -397,6 +404,7 @@ class HMT(nn.Module):
                 if self.probe is not None:
                     self.probe.mode = None
             if self.probe is not None and not last:
+                assert len(self.probe.buf) == self.probe.n, "probe captured no keys (fused recurrent conv path?)"
                 for li in range(self.probe.n):
                     akeys[li].append(self.probe.store(self.probe.buf[li][0, pre:pre + (e - s)], li))
             hs = h[:, pre:pre + (e - s)]
