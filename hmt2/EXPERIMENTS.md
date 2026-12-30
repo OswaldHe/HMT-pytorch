@@ -127,3 +127,14 @@ verified numerically against references. Findings and actions:
 * Disclosures: evidence-label teacher forcing (tf 0.5) and evidence labels for head ranking; HMT ~2x training compute
   per step and 10x LR on its 2.6M extra params; 6 narrativeqa stories overlap PG19 train shards -> excluded.
 * Training meta.json now records the git hash.
+
+## Held-out results (RULER test split, seed 7, 50 samples/task, pre-registered specs) -- 2026-12-30
+| model | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| full attention FT (reference) | 97.8 | 97.4 | 96.3 | 94.1 | 92.4 | 92.4 |
+| **HMT v2.2** (trained from 87545c6) | **97.6** | **92.5** | **91.0** | **86.9** | **76.7** | **80.1** |
+| SWA-2K FT | 57.0 | 40.2 | 29.2 | 22.2 | 15.1 | 13.8 |
+Paired (same items) HMT v2.2 - SWA-2K: +40.6/+52.3/+61.8/+64.7/+61.6/+66.2 (95% CIs exclude 0).
+HMT v2.2 weakest task: niah_multikey_2 (dense same-form haystack): 100/92/66/56/28/24.
+v2.2 final val: synth exact 98/100/94%, pg19 2.92-2.96, longalign 1.316 (best non-full-attention model; SWA-8K 1.34).
+Pending: SWA-8K (memory match), SWA-16K, v2.2-lite, faithful HMT, efficiency, LongBench, SSM pairs.
