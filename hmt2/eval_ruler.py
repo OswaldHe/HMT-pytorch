@@ -38,12 +38,13 @@ ANSWER_PREFIX = " The special magic {type_needle_v} for {query} mentioned in the
 TOKENS_TO_GENERATE = 128
 
 
-def data_root(tokenizer):
-    return os.path.join(WORK, "data/ruler", tokenizer.replace("/", "__"))
+def data_root(tokenizer, tag=""):
+    """tag "" = development set (seed 42, used while designing); tag "test" = held-out test set (frozen methods only)."""
+    return os.path.join(WORK, "data/ruler" + (f"_{tag}" if tag else ""), tokenizer.replace("/", "__"))
 
 
 def prepare(args):
-    root = data_root(args.tokenizer)
+    root = data_root(args.tokenizer, args.data_tag)
     for L in args.lengths:
         for t in args.tasks:
             out = os.path.join(root, str(L), t, "validation.jsonl")
@@ -86,7 +87,7 @@ def run(args):
     tok_name = args.tokenizer or spec.get("backbone")
     if spec.get("ckpt") and not args.tokenizer:
         tok_name = json.load(open(os.path.join(spec["ckpt"], "meta.json")))["backbone"]
-    items = load_samples(data_root(tok_name), args.lengths, args.tasks, args.limit)
+    items = load_samples(data_root(tok_name, args.data_tag), args.lengths, args.tasks, args.limit)
     # longest first, round-robin across ranks for balance
     items.sort(key=lambda d: (-d["L"], d["task"], d["idx"]))
     mine = items[args.rank::args.world]
@@ -98,6 +99,11 @@ def run(args):
             d = json.loads(line)
             done.add((d["task"], d["L"], d["idx"]))
     model = EvalModel(spec)
+    if args.rank == 0:
+        from hmt2.infer import run_meta
+        json.dump({**run_meta(model), "data_tag": args.data_tag, "lengths": args.lengths, "limit": args.limit},
+                  open(os.path.join(args.out, "meta.json"), "w"), indent=1)
+    episodic = model.mode == "hmt" and getattr(model.model.cfg, "episodic_topk", 0) > 0
     todo = [d for d in mine if (d["task"], d["L"], d["idx"]) not in done]
     hmt_mode = spec.get("mode") == "hmt"
     batches, cur, cur_tok = [], [], 0
@@ -130,7 +136,7 @@ def run(args):
                         errs.append("OOM")
             dt = (time.time() - ts) / len(bt)
             rec = getattr(model, "last_recalled", None) or [None] * len(bt)
-            if len(rec) != len(bt):
+            if len(rec) != len(bt) or not episodic:
                 rec = [None] * len(bt)
             for d, (pred, nin), err, rt in zip(bt, res, errs, rec):
                 row = {"task": d["task"], "L": d["L"], "idx": d["idx"], "pred": pred, "outputs": d["outputs"],
@@ -164,6 +170,16 @@ def score(args):
                 table[L][t] = round(string_match_all([x["pred"] for x in rr], [x["outputs"] for x in rr]), 2)
         vals = [v for v in table[L].values()]
         table[L]["avg"] = round(sum(vals) / max(len(vals), 1), 2)
+        # 95% bootstrap CI of the task-averaged score (resampling samples within each task)
+        import random as _r
+        rng = _r.Random(0)
+        per = {t: [sum(1.0 if o.lower() in x["pred"].lower() else 0.0 for o in x["outputs"]) / len(x["outputs"])
+                   for x in res[L][t]] for t in TASKS8 if t in res[L]}
+        boots = []
+        for _ in range(1000):
+            boots.append(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in per.values()) / len(per))
+        boots.sort()
+        table[L]["ci95"] = [round(boots[25], 1), round(boots[974], 1)]
         table[L]["n"] = sum(len(v) for v in res[L].values())
         table[L]["oom"] = sum(1 for v in res[L].values() for x in v if x.get("err"))
         hits = [x["recall_hit"] for v in res[L].values() for x in v if "recall_hit" in x]
@@ -193,6 +209,7 @@ def main():
     p.add_argument("--world", type=int, default=1)
     p.add_argument("--max_bs", type=int, default=16)
     p.add_argument("--batch_tokens", type=int, default=160000)
+    p.add_argument("--data_tag", default="", help='"" = dev set (seed 42); "test" = held-out test set')
     args = p.parse_args()
     {"prepare": prepare, "run": run, "score": score}[args.cmd](args)
 

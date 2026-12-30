@@ -19,6 +19,10 @@ WORK = os.environ.get("HMT_WORK", "/home/oswaldhe/hmt_work")
 DATA = os.path.join(WORK, "data/longbench/data")
 EN_TASKS = ["narrativeqa", "qasper", "multifieldqa_en", "hotpotqa", "2wikimqa", "musique", "gov_report", "qmsum",
             "multi_news", "trec", "triviaqa", "samsum", "passage_count", "passage_retrieval_en", "lcc", "repobench-p"]
+# LongBench items whose documents also occur in the LongAlign-10k training data (found by the reward-hacking review:
+# 12-word probe matches). They are excluded from all reported scores.
+CONTAMINATED = {("multifieldqa_en", 33), ("multifieldqa_en", 42), ("multifieldqa_en", 99), ("multifieldqa_en", 110),
+                ("multifieldqa_en", 138)}
 CATEGORIES = {
     "single-doc QA": ["narrativeqa", "qasper", "multifieldqa_en"],
     "multi-doc QA": ["hotpotqa", "2wikimqa", "musique"],
@@ -43,6 +47,10 @@ def run(args):
     maxlen = json.load(open(os.path.join(HERE, "longbench/dataset2maxlen.json")))
     spec = json.loads(args.spec)
     model = EvalModel(spec)
+    os.makedirs(args.out, exist_ok=True)
+    if args.rank == 0:
+        from hmt2.infer import run_meta
+        json.dump(run_meta(model), open(os.path.join(args.out, "meta.json"), "w"), indent=1)
     items = []
     for t in args.tasks:
         for r in load_task(t, args.limit):
@@ -119,6 +127,8 @@ def score(args):
         rows += [json.loads(l) for l in open(f)]
     by = {}
     for r in rows:
+        if (r["task"], r["idx"]) in CONTAMINATED:
+            continue
         by.setdefault(r["task"], []).append(r)
     res = {}
     for t in EN_TASKS:

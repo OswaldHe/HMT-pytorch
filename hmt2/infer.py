@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 
 import torch
 
@@ -129,6 +130,18 @@ def _decode_one(bb, max_new_tokens, pkv, nxt, eos_ids, stop_ids):
     return out
 
 
+def run_meta(model):
+    """Provenance for result directories: git commit + resolved model config."""
+    try:
+        sha = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
+                             capture_output=True, text=True).stdout.strip()
+        dirty = bool(subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "status", "--porcelain",
+                                     "hmt2"], capture_output=True, text=True).stdout.strip())
+    except Exception:
+        sha, dirty = "unknown", None
+    return {"git": sha, "dirty": dirty, **model.resolved}
+
+
 def middle_truncate(ids, max_len):
     if max_len is None or len(ids) <= max_len:
         return ids
@@ -157,7 +170,15 @@ class EvalModel:
             hmt_cfg = HMTConfig()
         if hmt_cfg is not None and spec.get("hmt"):
             for k, v in spec["hmt"].items():
+                if not hasattr(hmt_cfg, k):
+                    raise KeyError(f"unknown HMTConfig override: {k}")
                 setattr(hmt_cfg, k, v)
+        known_spec = {"backbone", "ckpt", "mode", "max_len", "hmt", "swa_window"}
+        bad = set(spec) - known_spec
+        if bad:
+            raise KeyError(f"unknown spec keys: {bad}")
+        self.resolved = {"backbone": backbone, "mode": self.mode, "swa_window": swa,
+                         "hmt": hmt_cfg.to_dict() if hmt_cfg is not None else None, "spec": spec}
         self.swa = swa
         self.bb = load_backbone(backbone, dtype=torch.bfloat16, swa_window=swa)
         self.tok = self.bb.tokenizer

@@ -26,14 +26,12 @@ def load(kind):
 
 
 def ruler_table(r):
-    lengths = sorted({int(L) for v in r.values() for L in v})
+    lengths = sorted(set.intersection(*[{int(L) for L in v} for v in r.values()]))  # common cells only
     lines = ["| model | " + " | ".join(f"{L // 1024}K" for L in lengths) + " | avg |",
              "|---|" + "---|" * (len(lengths) + 1)]
     for name, v in r.items():
-        vals = [v.get(str(L), {}).get("avg") for L in lengths]
-        num = [x for x in vals if x is not None]
-        lines.append(f"| {name} | " + " | ".join("-" if x is None else f"{x:.1f}" for x in vals)
-                     + f" | {sum(num) / max(len(num), 1):.1f} |")
+        vals = [v[str(L)]["avg"] for L in lengths]
+        lines.append(f"| {name} | " + " | ".join(f"{x:.1f}" for x in vals) + f" | {sum(vals) / len(vals):.1f} |")
     return "\n".join(lines)
 
 

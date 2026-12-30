@@ -15,7 +15,33 @@ import torch
 from hmt2.infer import EvalModel, greedy_generate
 
 
-def run_one(m, L, new_tokens, reps):
+def _trim_swa(pkv, W):
+    for layer in pkv.layers:
+        if hasattr(layer, "keys") and torch.is_tensor(getattr(layer, "keys", None)) and layer.keys.shape[2] > W:
+            layer.keys = layer.keys[:, :, -W:].contiguous()
+            layer.values = layer.values[:, :, -W:].contiguous()
+
+
+@torch.no_grad()
+def chunked_generate(m, ids, new_tokens, chunk):
+    """Baseline inference with chunked prefill (bounded activations); SWA additionally keeps only the last W keys."""
+    bb = m.bb
+    W = m.swa or 0
+    step = min(chunk, W) if W else chunk
+    pkv = None
+    for a in range(0, ids.shape[1], step):
+        h, pkv = bb.hidden(input_ids=ids[:, a:a + step], past_key_values=pkv, use_cache=True)
+        if W:
+            _trim_swa(pkv, W)
+    nxt = bb.logits(h[:, -1]).argmax(-1)
+    for _ in range(new_tokens - 1):
+        h, pkv = bb.hidden(input_ids=nxt[:, None], past_key_values=pkv, use_cache=True)
+        if W:
+            _trim_swa(pkv, W)
+        nxt = bb.logits(h[:, -1]).argmax(-1)
+
+
+def run_one(m, L, new_tokens, reps, chunk=8192):
     ids = torch.randint(1000, 20000, (1, L), device="cuda")
     res = []
     for r in range(reps + 1):
@@ -31,9 +57,7 @@ def run_one(m, L, new_tokens, reps):
                 t1 = time.time()
                 out = greedy_generate(m.bb, new_tokens, inputs_embeds=inp, eos_ids=set(), init_cache=aux.get("init_cache"))
             else:
-                torch.cuda.synchronize()
-                t1 = time.time()
-                out = greedy_generate(m.bb, new_tokens, input_ids=ids, eos_ids=set())
+                chunked_generate(m, ids, new_tokens, chunk)
         torch.cuda.synchronize()
         t2 = time.time()
         if r > 0:  # first rep = warm-up (kernel autotuning)
@@ -49,10 +73,12 @@ def main():
     p.add_argument("--reps", type=int, default=1)
     p.add_argument("--out", required=True)
     a = p.parse_args()
+    os.makedirs(os.path.dirname(a.out), exist_ok=True)
     results = json.load(open(a.out)) if os.path.exists(a.out) else {}
     for sp in a.spec:
         name, js = sp.split("=", 1)
         m = EvalModel(json.loads(js))
+        results.setdefault("_meta", {})[name] = __import__("hmt2.infer", fromlist=["run_meta"]).run_meta(m)
         rows = []
         for L in a.lengths:
             try:
@@ -63,10 +89,9 @@ def main():
             rows.append(r)
             print(name, r, flush=True)
         results[name] = rows
+        json.dump(results, open(a.out, "w"), indent=1)
         del m
         torch.cuda.empty_cache()
-        os.makedirs(os.path.dirname(a.out), exist_ok=True)
-        json.dump(results, open(a.out, "w"), indent=1)
 
 
 if __name__ == "__main__":

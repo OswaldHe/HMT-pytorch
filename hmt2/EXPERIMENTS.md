@@ -63,3 +63,21 @@ Eval latency at 128K: full attention ~19 s/sample, faithful HMT ~7 s/sample (MI2
    non-final segments; conv state from the last real tokens (test: state unchanged up to 1.5% bf16).
 10. User guidance (2026-12-29 ~17:30): v2 may be less efficient than HMT but must stay faster / lighter than full
    attention; prioritise output quality and benchmarking.
+
+## Reward-hacking review #1 (independent subagent, HEAD ef5923f, 2026-12-29 ~21:00)
+No test-time cheating found (eval paths never see answers/evidence/task identity; teacher forcing train-only;
+lexical retrieval fully removed, never evaluated). Findings and actions:
+* BLOCKER: RULER seed-42 data was used as dev set (incl. gold-based `recall_hit` diagnostics) -> methods are frozen
+  before final evaluation on a held-out RULER test set (`data/ruler_test`, seed 7, 50 samples/task, bootstrap CIs).
+  Seed-42 numbers above are DEV numbers.
+* Synthetic training data mirrors RULER NIAH *structure* (multi-needle, dense same-form haystack, numbers/hex values),
+  no RULER text. Same data for all models (fair), but NIAH is in-distribution for the synthetic slice -> disclosed;
+  LongBench is weighted equally.
+* LongAlign-10k overlaps 5 multifieldqa_en items -> excluded from LongBench scoring (`CONTAMINATED`).
+* HMT gets extra supervision (evidence-labelled retrieval loss + teacher forcing) -> disclosed.
+* v2 memory grew O(T) with avoidable terms (unused prefill outputs, unused dense keys, probe keys as views of 256-d
+  tensors) -> fixed (lean prefill, dense keys only when used, compact contiguous / optional int8 / head-subset probe
+  keys, two-pass blockwise scoring). Memory is measured with the exact eval spec; baselines use chunked prefill and
+  SWA keeps only W keys.
+* Provenance: every eval writes `meta.json` (git hash, dirty flag, resolved config); unknown overrides now raise.
+* Report averages only over common cells; zero-shot full-attention RULER added as reference.
