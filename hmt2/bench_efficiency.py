@@ -57,6 +57,8 @@ def run_one(m, L, new_tokens, reps, chunk=8192):
         t0 = time.time()
         with torch.no_grad():
             if m.mode == "hmt":
+                if m.model.probe is not None:
+                    m.model.probe.keep_last = True  # count episodic keys in the persistent state (held until the query)
                 inp, aux = m.model.prefill(ids)
                 h, pkv = m.bb.hidden(inputs_embeds=inp, past_key_values=aux.get("init_cache"), use_cache=True)
                 del inp, aux
