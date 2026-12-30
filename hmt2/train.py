@@ -51,6 +51,7 @@ def parse():
     p.add_argument("--stage1_steps", type=int, default=0, help="HMT paper stage 1: first N steps with <=2 segments, no recall")
     p.add_argument("--save_every", type=int, default=0)
     p.add_argument("--val_limit", type=int, default=0, help="cap samples per validation set (0 = all)")
+    p.add_argument("--zero1", action="store_true", help="shard AdamW states across ranks (ZeRO-1; identical math)")
     p.add_argument("--swa_window", type=int, default=0, help="base mode: sliding-window attention baseline (window)")
     p.add_argument("--micro_bs", type=int, default=1, help="HMT: max samples per segment-synchronous micro-batch")
     p.add_argument("--micro_tokens", type=int, default=49152, help="HMT: max tokens per micro-batch")
@@ -233,7 +234,16 @@ def main():
     groups = [{"params": bb_params, "lr": args.lr, "base_lr": args.lr}]
     if hmt_params:
         groups.append({"params": hmt_params, "lr": args.hmt_lr, "base_lr": args.hmt_lr})
-    opt = torch.optim.AdamW(groups, betas=(0.9, 0.95), weight_decay=args.wd, fused=True)
+    if args.zero1:
+        from torch.distributed.optim import ZeroRedundancyOptimizer
+        opt = ZeroRedundancyOptimizer(groups[0]["params"], optimizer_class=torch.optim.AdamW, lr=groups[0]["lr"],
+                                      betas=(0.9, 0.95), weight_decay=args.wd)
+        for g in groups[1:]:
+            opt.add_param_group(g)
+        for g, src in zip(opt.param_groups, groups):
+            g["base_lr"] = src["base_lr"]
+    else:
+        opt = torch.optim.AdamW(groups, betas=(0.9, 0.95), weight_decay=args.wd, fused=True)
     dmodel = DDP(model, device_ids=[local], find_unused_parameters=False)
 
     n_params = sum(p.numel() for p in model.parameters())
