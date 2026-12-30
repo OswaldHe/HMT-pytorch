@@ -64,13 +64,14 @@ class AttnProbe:
         def h(mod, inp, out):
             if self.mode != kind:
                 return
-            x = out[0] if isinstance(out, tuple) else out
-            if head_dim is not None:  # [B,T,H*D] -> [B,T,H,D]
-                x = x.view(*x.shape[:2], -1, head_dim)
-            x = x[..., self.rot:]
-            if self.l2:
-                x = F.normalize(x.float(), dim=-1).to(torch.bfloat16)
-            self.buf[li] = x.detach().to(torch.bfloat16)
+            x = (out[0] if isinstance(out, tuple) else out).detach()  # detach first: no autograd records
+            with torch.no_grad():  # (gradient-checkpoint recompute must see identical saved tensors)
+                if head_dim is not None:  # [B,T,H*D] -> [B,T,H,D]
+                    x = x.view(*x.shape[:2], -1, head_dim)
+                x = x[..., self.rot:]
+                if self.l2:
+                    x = F.normalize(x.float(), dim=-1)
+                self.buf[li] = x.to(torch.bfloat16)
         return h
 
     def use_layer(self, li):
