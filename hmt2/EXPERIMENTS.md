@@ -137,4 +137,14 @@ verified numerically against references. Findings and actions:
 Paired (same items) HMT v2.2 - SWA-2K: +40.6/+52.3/+61.8/+64.7/+61.6/+66.2 (95% CIs exclude 0).
 HMT v2.2 weakest task: niah_multikey_2 (dense same-form haystack): 100/92/66/56/28/24.
 v2.2 final val: synth exact 98/100/94%, pg19 2.92-2.96, longalign 1.316 (best non-full-attention model; SWA-8K 1.34).
-Pending: SWA-8K (memory match), SWA-16K, v2.2-lite, faithful HMT, efficiency, LongBench, SSM pairs.
+Complete Qwen RULER test table + paired CIs: hmt2/RESULTS_ruler_test_qwen08.md. Summary (avg, 4K..128K):
+| model | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| SWA-8K FT | 94.0 | 90.5 | 44.1 | 24.9 | 10.2 | 5.8 |
+| SWA-16K (full-attn FT, 16K window) | 98.1 | 97.2 | 96.3 | 48.9 | 23.7 | 9.9 |
+| HMT v2.2-lite (state <= SWA-8K) | 96.6 | 83.1 | 84.2 | 76.9 | 64.1 | 74.5 |
+| HMT faithful (paper) | 48.9 | 23.9 | 9.4 | 6.6 | 2.2 | 1.4 |
+Memory-matched verdict: v2.2 - SWA-8K (>= v2.2 state up to 32K): +3.6/+2.0(ns)/+46.9/+62.0; v2.2 - SWA-16K (> v2.2
+state at 64-128K): +53.0/+70.2. v2.2-lite - SWA-8K: +2.6/-7.4/+40.1/+52.0/+53.8/+68.7. Paper HMT loses to its matched
+SWA-2K at every length (-8 .. -20): the hybrid's recurrent state carried by SWA matters more than one memory vector.
+Pending: efficiency, LongBench, SSM pairs.
