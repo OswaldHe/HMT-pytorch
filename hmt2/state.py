@@ -19,9 +19,14 @@ import torch.nn.functional as F
 def _qwen35_gdn_forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
     st_in = kwargs.pop("hmt_state_in", None)
     st_out = kwargs.pop("hmt_state_out", None)
+    wm = kwargs.pop("hmt_write_mask", None)   # [B,T] 1 = token writes into the recurrent state, 0 = read-only
+    tail = kwargs.pop("hmt_tail", 0)          # trailing read-only positions (conv state comes from before them)
     if st_in is None and st_out is None:
         return self._hmt_orig_forward(hidden_states, cache=cache, attention_mask=attention_mask, **kwargs)
     from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+    if attention_mask is not None and attention_mask.dim() == 2:
+        hidden_states = hidden_states * attention_mask[:, -hidden_states.shape[1]:, None].to(hidden_states.dtype)
+        wm = attention_mask[:, -hidden_states.shape[1]:].to(hidden_states.dtype) * (wm if wm is not None else 1.0)
     B, T, _ = hidden_states.shape
     prev = st_in.get(self.layer_idx) if st_in is not None else None
     mixed = self.in_proj_qkv(hidden_states).transpose(1, 2)  # [B, C, T]
@@ -32,7 +37,8 @@ def _qwen35_gdn_forward(self, hidden_states, cache=None, attention_mask=None, **
     else:
         rec_prev = None
         x = F.pad(mixed, (K - 1, 0))
-    new_conv = x[..., -(K - 1):]
+    end = x.shape[-1] - tail
+    new_conv = x[..., end - (K - 1):end]
     w = self.conv1d.weight.squeeze(1)
     y = F.conv1d(x, w.unsqueeze(1).to(x.dtype), None, groups=x.shape[1])
     y = F.silu(y).transpose(1, 2)
@@ -43,6 +49,9 @@ def _qwen35_gdn_forward(self, hidden_states, cache=None, attention_mask=None, **
     z = self.in_proj_z(hidden_states).reshape(B, T, -1, self.head_v_dim)
     beta = self.in_proj_b(hidden_states).sigmoid()
     g = -self.A_log.float().exp() * F.softplus(self.in_proj_a(hidden_states).float() + self.dt_bias)
+    if wm is not None:  # read-only positions: no write (beta=0) and no decay (g=0)
+        beta = beta * wm[..., None].to(beta.dtype)
+        g = g * wm[..., None].to(g.dtype)
     if self.num_v_heads // self.num_k_heads > 1:
         r = self.num_v_heads // self.num_k_heads
         q = q.repeat_interleave(r, dim=2)
@@ -133,11 +142,15 @@ class StateCarrier:
     def reset(self):
         self.cur, self.nxt = {}, {}
 
-    def kwargs(self):
+    def kwargs(self, write_mask=None, tail=0):
         if self._off:
             return {}
         self.nxt = {}
-        return {"hmt_state_in": dict(self.cur), "hmt_state_out": self.nxt}
+        kw = {"hmt_state_in": dict(self.cur), "hmt_state_out": self.nxt}
+        if write_mask is not None:
+            kw["hmt_write_mask"] = write_mask
+            kw["hmt_tail"] = tail
+        return kw
 
     def make_cache(self):
         """A model cache pre-filled with the carried recurrent states (for decoding the final segment)."""

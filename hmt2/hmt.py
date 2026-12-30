@@ -46,10 +46,13 @@ class HMTConfig:
     recall_norm: bool = False    # cosine-similarity recall scores with a learnable temperature
     query_full: bool = False
     carry_state: bool = False
+    carry_clean: bool = False    # with carry_state: memory / sensory positions are read-only for recurrent layers
     episodic_topk: int = 0
     episodic_chunk: int = 128
     episodic_dim: int = 256
     episodic_heads: int = 1      # query/key heads; a chunk's score is the max over heads and its tokens
+    episodic_neighbors: int = 0  # also re-read the next n chunks after each selected chunk (needles across boundaries)
+    episodic_merge: bool = False # contiguous selected chunks form one span with a single separator
     episodic_tf: float = 0.5     # teacher-forcing probability of the evidence chunk (training only)
     episodic_loss: float = 1.0   # weight of the supervised retrieval loss
     recall_loss: float = 0.0     # weight of a supervised loss on the soft (segment-level) recall
@@ -112,6 +115,20 @@ def shifted_lm_loss(H, labels, weight):
 
 
 # ----------------------------------------------------------------------------------------------
+class LazyEmb:
+    """Embeds token slices on demand (inference): HMT never needs the whole prompt's embeddings at once, only
+    token ids (4 B/token) are kept for sensory memory and episodic re-reading."""
+
+    def __init__(self, bb, ids):
+        self.bb, self.ids = bb, ids
+        w = bb.embed_tokens.weight
+        self.dtype, self.device = w.dtype, w.device
+        self.shape = (ids.shape[0], ids.shape[1], w.shape[1])
+
+    def __getitem__(self, idx):
+        return self.bb.embed(self.ids[idx])
+
+
 class HMT(nn.Module):
     def __init__(self, backbone, cfg: HMTConfig):
         super().__init__()
@@ -150,8 +167,19 @@ class HMT(nn.Module):
     def hmt_parameters(self):
         return [p for n, p in self.named_parameters() if not n.startswith("bb.")]
 
-    def _ckw(self):
-        return self.carrier.kwargs() if self.carrier is not None else {}
+    def _ckw(self, inp=None, pre=0, last=False):
+        if self.carrier is None:
+            return {}
+        cfg = self.cfg
+        if cfg.carry_clean and inp is not None and not last and self.bb.family == "qwen3_5":
+            B, T = inp.shape[0], inp.shape[1]
+            tail = cfg.num_mem if cfg.num_mem > 0 else 0
+            wm = torch.ones(B, T, device=inp.device, dtype=inp.dtype)
+            wm[:, :pre] = 0
+            if tail:
+                wm[:, T - tail:] = 0
+            return self.carrier.kwargs(write_mask=wm, tail=tail)
+        return self.carrier.kwargs()
 
     def mem_in(self, P):
         if self.cfg.mem_norm:
@@ -230,7 +258,8 @@ class HMT(nn.Module):
                 lp = ch.log_softmax(-1)
                 loss = -lp[0, tgt].mean()
                 aux["ep_loss"] = loss.detach()
-        k = min(cfg.episodic_topk, n_ch)
+        nb = cfg.episodic_neighbors
+        k = min(max(1, -(-cfg.episodic_topk // (1 + nb))), n_ch)  # seeds; neighbours fill the rest of the budget
         top = ch[0].topk(k).indices.tolist()
         if tgt:
             aux["ep_hit"] = torch.tensor(float(all(t in top for t in tgt)), device=emb.device)
@@ -239,11 +268,25 @@ class HMT(nn.Module):
                     if t not in top:
                         top = top[:-1] if len(top) >= k else top
                         top = [t] + top
+        if nb > 0:
+            top = top + [t + j for t in top for j in range(1, nb + 1) if t + j < n_ch]
         top = sorted(set(top))
         sep = self.ep_sep.to(emb.dtype)[None].expand(B, 1, -1)
         pieces = []
-        for t in top:
-            pieces += [sep, emb[:, t * c:min((t + 1) * c, s_last)]]
+        if cfg.episodic_merge:
+            runs, cur = [], [top[0]]
+            for t in top[1:]:
+                if t == cur[-1] + 1:
+                    cur.append(t)
+                else:
+                    runs.append(cur)
+                    cur = [t]
+            runs.append(cur)
+            for r in runs:
+                pieces += [sep, emb[:, r[0] * c:min((r[-1] + 1) * c, s_last)]]
+        else:
+            for t in top:
+                pieces += [sep, emb[:, t * c:min((t + 1) * c, s_last)]]
         aux["ep_chunks"] = top
         return torch.cat(pieces, 1), aux, loss
 
@@ -308,7 +351,7 @@ class HMT(nn.Module):
                     aux["init_cache"] = self.carrier.make_cache()
                 return inp, aux
             inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
-            h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw())
+            h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw(inp, pre, last))
             hs = h[:, pre:pre + (e - s)]
             hid.append(hs)
             if not last:
@@ -448,7 +491,19 @@ class HMT(nn.Module):
                 mask = torch.ones(B, Tm, dtype=torch.long, device=dev)
                 for b, p_ in enumerate(pads):
                     mask[b, :p_] = 0
-            h, _ = self.bb.hidden(inputs_embeds=x, attention_mask=mask, **self._ckw())
+            ckw = {}
+            if self.carrier is not None:
+                if cfg.carry_clean and not last and self.bb.family == "qwen3_5":
+                    tail = cfg.num_mem if cfg.num_mem > 0 else 0
+                    wm = torch.ones(B, Tm, device=dev, dtype=x.dtype)
+                    for b in range(B):
+                        wm[b, :pads[b] + pres[b]] = 0
+                    if tail:
+                        wm[:, Tm - tail:] = 0
+                    ckw = self.carrier.kwargs(write_mask=wm, tail=tail)
+                else:
+                    ckw = self.carrier.kwargs()
+            h, _ = self.bb.hidden(inputs_embeds=x, attention_mask=mask, **ckw)
             for b in range(B):
                 o = pads[b] + pres[b]
                 hb = h[b, o:o + lens[b]]
@@ -484,5 +539,5 @@ class HMT(nn.Module):
         cfg = self.cfg
         B, T = input_ids.shape
         bounds = segment_bounds(T, T, cfg.segment_len, cfg.min_first_seg)
-        emb = self.bb.embed(input_ids)
+        emb = LazyEmb(self.bb, input_ids)
         return self._run(emb, bounds, final=False)
