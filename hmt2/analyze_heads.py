@@ -14,6 +14,7 @@ p.add_argument("--ckpt", default=None)
 p.add_argument("--backbone", default=None, help="without --ckpt: analyse the base backbone wrapped in HMT")
 p.add_argument("--layers", type=int, default=6, help="probe the last n token-mixing layers")
 p.add_argument("--hmt", default="{}", help="extra HMTConfig overrides (json)")
+p.add_argument("--val", default=None, help="val.pkl path (default: from the backbone's tokenizer data dir)")
 p.add_argument("--sets", nargs="+", default=["synth_16k", "synth_32k"])
 p.add_argument("--k", type=int, default=12)
 p.add_argument("--out", default=None)
@@ -22,7 +23,7 @@ ov = {"episodic_attn": a.layers, "episodic_topk": 24, **json.loads(a.hmt)}
 spec = {"ckpt": a.ckpt, "mode": "hmt", "hmt": ov} if a.ckpt else {"backbone": a.backbone, "mode": "hmt", "hmt": ov}
 m = EvalModel(spec)
 bbname = json.load(open(os.path.join(a.ckpt, "meta.json")))["backbone"] if a.ckpt else a.backbone
-val = pickle.load(open(os.path.join(os.environ["HMT_WORK"], "data/train", bbname.replace("/", "__") + "_L16384", "val.pkl"), "rb"))
+val = pickle.load(open(a.val or os.path.join(os.environ["HMT_WORK"], "data/train", bbname.replace("/", "__") + "_L16384", "val.pkl"), "rb"))
 c = m.model.cfg.episodic_chunk
 probe = m.model.probe
 hits, n = None, 0
