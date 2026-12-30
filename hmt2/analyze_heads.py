@@ -10,14 +10,19 @@ from hmt2.infer import EvalModel
 from hmt2.probe import AttnProbe
 
 p = argparse.ArgumentParser()
-p.add_argument("--ckpt", required=True)
+p.add_argument("--ckpt", default=None)
+p.add_argument("--backbone", default=None, help="without --ckpt: analyse the base backbone wrapped in HMT")
+p.add_argument("--layers", type=int, default=6, help="probe the last n token-mixing layers")
+p.add_argument("--hmt", default="{}", help="extra HMTConfig overrides (json)")
 p.add_argument("--sets", nargs="+", default=["synth_16k", "synth_32k"])
 p.add_argument("--k", type=int, default=12)
 p.add_argument("--out", default=None)
 a = p.parse_args()
-m = EvalModel({"ckpt": a.ckpt, "mode": "hmt", "hmt": {"episodic_attn": 6, "episodic_topk": 24}})
-meta = json.load(open(os.path.join(a.ckpt, "meta.json")))
-val = pickle.load(open(os.path.join(os.environ["HMT_WORK"], "data/train", meta["backbone"].replace("/", "__") + "_L16384", "val.pkl"), "rb"))
+ov = {"episodic_attn": a.layers, "episodic_topk": 24, **json.loads(a.hmt)}
+spec = {"ckpt": a.ckpt, "mode": "hmt", "hmt": ov} if a.ckpt else {"backbone": a.backbone, "mode": "hmt", "hmt": ov}
+m = EvalModel(spec)
+bbname = json.load(open(os.path.join(a.ckpt, "meta.json")))["backbone"] if a.ckpt else a.backbone
+val = pickle.load(open(os.path.join(os.environ["HMT_WORK"], "data/train", bbname.replace("/", "__") + "_L16384", "val.pkl"), "rb"))
 c = m.model.cfg.episodic_chunk
 probe = m.model.probe
 hits, n = None, 0
@@ -46,8 +51,9 @@ for name in a.sets:
                 ch = torch.nn.functional.pad(mass, (0, nch * c - T)).view(nch, c).sum(-1)
                 top = ch.topk(min(a.k, nch)).indices.tolist()
                 res.append(float(all(t in top for t in tgt)))
+        names = [f"{li}:{h}" for li in range(probe.n) for h in range(torch.cat(akeys[li], 0).shape[1])]
         hits = res if hits is None else [x + y for x, y in zip(hits, res)]
-rates = {f"{li}:{h}": round(hits[li * 2 + h] / n, 3) for li in range(probe.n) for h in range(2)}
+rates = {nm: round(hv / n, 3) for nm, hv in zip(names, hits)}
 print("n samples", n)
 for k_, v in sorted(rates.items(), key=lambda x: -x[1]):
     print(k_, v)

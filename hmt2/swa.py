@@ -25,8 +25,9 @@ def swa_attention_forward(module, query, key, value, attention_mask=None, dropou
         return out.transpose(1, 2).contiguous(), None
     outs = []
     dev = query.device
-    for qs in range(0, Tq, W):
-        qe = min(Tq, qs + W)
+    bq = min(W, 2048)  # query rows per block (bounds the score buffer for large windows)
+    for qs in range(0, Tq, bq):
+        qe = min(Tq, qs + bq)
         a0, a1 = off + qs, off + qe            # absolute query positions
         ks, ke = max(0, a0 - W + 1), a1          # visible keys
         k, v = key[:, :, ks:ke], value[:, :, ks:ke]
