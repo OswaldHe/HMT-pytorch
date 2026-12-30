@@ -56,6 +56,8 @@ class HMTConfig:
     episodic_attn: int = 0       # >0: select chunks with the backbone's own q/k (last n attention layers), see probe.py
     episodic_attn_q: int = 64    # queries = last n prompt tokens
     episodic_attn_ctx: int = 512 # context of the query probe pass
+    episodic_place: str = "front"  # "front": re-read spans after the memory prompt; "before_query": just before the
+                                   # last episodic_attn_q prompt tokens (recency for recurrent readers)
     episodic_attn_heads: str = ""  # optional "layer:kvhead,..." subset of probe heads (chosen on training data)
     episodic_attn_int8: bool = False  # store probe keys as int8 (per-token-head scale)
     episodic_tf: float = 0.5     # teacher-forcing probability of the evidence chunk (training only)
@@ -330,25 +332,43 @@ class HMT(nn.Module):
         return torch.cat(pieces, 1), aux, loss
 
     # ------------------------------------------------------------------
-    def _segment_inputs(self, emb, bounds, i, P, raw_prefix=None, trailing=True):
+    def _segment_inputs(self, emb, bounds, i, P, raw_prefix=None, trailing=True, p_end=None, with_gap=False):
+        """Returns (inputs_embeds, pre[, gap]); gap = (offset within the segment tokens, length) of re-read spans that
+        were inserted *inside* the segment (episodic_place="before_query"), else None."""
         cfg = self.cfg
         s, e = bounds[i]
         parts = []
         P_in = P if i == 0 else self.mem_in(P)
         if cfg.num_mem > 0:
             parts.append(P_in.to(emb.dtype))
+        inside = raw_prefix is not None and cfg.episodic_place == "before_query" and p_end is not None
         n_raw = 0
-        if raw_prefix is not None:
+        if raw_prefix is not None and not inside:
             parts.append(raw_prefix)
             n_raw = raw_prefix.shape[1]
         k = min(cfg.num_sensory if i > 0 else 0, s)
         if k > 0:
             parts.append(emb[:, s - k:s])
-        parts.append(emb[:, s:e])
+        gap = None
+        if inside:
+            sp = min(max(s, p_end - cfg.episodic_attn_q), e)
+            parts += [emb[:, s:sp], raw_prefix, emb[:, sp:e]]
+            gap = (sp - s, raw_prefix.shape[1])
+        else:
+            parts.append(emb[:, s:e])
         if cfg.num_mem > 0 and trailing:
             parts.append(P_in.to(emb.dtype))
         pre = (cfg.num_mem if cfg.num_mem > 0 else 0) + n_raw + k
+        if with_gap:
+            return torch.cat(parts, 1), pre, gap
         return torch.cat(parts, 1), pre
+
+    @staticmethod
+    def _seg_hidden(h, pre, n, gap):
+        if gap is None:
+            return h[:, pre:pre + n]
+        a, g = gap
+        return torch.cat([h[:, pre:pre + a], h[:, pre + a + g:pre + g + n]], 1)
 
     def _need_dense_keys(self):
         cfg = self.cfg
@@ -391,11 +411,12 @@ class HMT(nn.Module):
                 if ep_loss is not None and self.training and cfg.episodic_loss > 0:
                     extra_loss.append(cfg.episodic_loss * ep_loss)
             if last and not final:
-                inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=False)
+                inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=False, p_end=p_end)
                 if self.carrier is not None:
                     aux["init_cache"] = self.carrier.make_cache()
                 return inp, aux
-            inp, pre = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last)
+            inp, pre, gap = self._segment_inputs(emb, bounds, i, P, raw_prefix, trailing=not last, p_end=p_end,
+                                                 with_gap=True)
             if self.probe is not None and not last:
                 self.probe.buf = {}
                 self.probe.mode = "k"
@@ -408,7 +429,7 @@ class HMT(nn.Module):
                 assert len(self.probe.buf) == self.probe.n, "probe captured no keys (fused recurrent conv path?)"
                 for li in range(self.probe.n):
                     akeys[li].append(self.probe.store(self.probe.buf[li][0, pre:pre + (e - s)], li))
-            hs = h[:, pre:pre + (e - s)]
+            hs = self._seg_hidden(h, pre, e - s, gap)
             if final:  # prefill (inference) never needs per-token outputs of earlier segments
                 hid.append(hs)
             if not last:
@@ -511,19 +532,22 @@ class HMT(nn.Module):
                     aux["recall_acc"] = (rlogits[ok].argmax(-1) == rt[ok]).float().mean().detach()
                     if cfg.recall_loss > 0:
                         extra.append(cfg.recall_loss * rl)
-            seqs, pres, lens = [], [], []
+            seqs, pres, lens, gaps = [], [], [], []
             ep_losses, ep_hits = [], []
             for b in range(B):
                 s_, e_ = bl[b][i]
                 parts = [P_in[b]] if cfg.num_mem > 0 else []
                 n_raw = 0
+                raw_b = None
                 if last and cfg.episodic_topk > 0:
                     raw, ep_aux, ep_loss = self.episodic(embs[b][None], S[b:b + 1, -1],
                                                          torch.cat(keys[b], 0)[None] if keys[b] else None, s_,
                                                          samples[b].get("evidence"), samples[b]["prompt_len"],
                                                          akeys[b] if akeys is not None else None)
-                    parts.append(raw[0])
-                    n_raw = raw.shape[1]
+                    raw_b = raw[0]
+                    if cfg.episodic_place != "before_query":
+                        parts.append(raw_b)
+                        n_raw = raw.shape[1]
                     if ep_loss is not None:
                         ep_losses.append(ep_loss)
                     if "ep_hit" in ep_aux:
@@ -531,7 +555,14 @@ class HMT(nn.Module):
                 kk = min(k_sens if i > 0 else 0, s_)
                 if kk > 0:
                     parts.append(embs[b][s_ - kk:s_])
-                parts.append(embs[b][s_:e_])
+                if raw_b is not None and cfg.episodic_place == "before_query":
+                    sp = min(max(s_, samples[b]["prompt_len"] - cfg.episodic_attn_q), e_)
+                    parts += [embs[b][s_:sp], raw_b, embs[b][sp:e_]]
+                    gaps_b = (sp - s_, raw_b.shape[0])
+                else:
+                    parts.append(embs[b][s_:e_])
+                    gaps_b = None
+                gaps.append(gaps_b)
                 if cfg.num_mem > 0 and not last:
                     parts.append(P_in[b])
                 seqs.append(torch.cat(parts, 0))
@@ -573,7 +604,7 @@ class HMT(nn.Module):
                     self.probe.mode = None
             for b in range(B):
                 o = pads[b] + pres[b]
-                hb = h[b, o:o + lens[b]]
+                hb = self._seg_hidden(h[b:b + 1], o, lens[b], gaps[b])[0]
                 hid[b].append(hb)
                 if self.probe is not None and not last:
                     for li in range(self.probe.n):
