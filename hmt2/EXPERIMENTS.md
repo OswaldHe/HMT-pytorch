@@ -170,3 +170,11 @@ Peak extra memory at 128K: full 6.1 GB; SWA-8K 0.80; SWA-16K 1.05; HMT v2.2 1.30
 | HMT v2.2 | 25.46 | 25.35 | 23.21 | 59.17 | 5.00 | 31.38 | 29.52 |
 Paired (same items) 16-task average: v2.2 - SWA-8K = +1.44 [+0.59, +2.31]; v2.2 - full attention = +0.42 [-0.43, +1.24].
 HMT gains on single/multi-doc QA (retrieval), loses on code completion (-4.3 vs SWA-8K; local file context matters).
+
+## SSM runs (300 steps, same recipe for base vs HMT; HMT = v2.2 recipe, probe on recurrent q/k)
+| model | val synth exact 8/16/32K | longalign | pg19 8/16/32K |
+|---|---|---|---|
+| GDN-1.3B FT (baseline = the SSM itself) | 92/83/81% | 1.80 | 2.66/2.42/2.55 |
+| GDN-1.3B + HMT v2.2 (probe head 5:6, int8) | 85/83/92% (ep_hit 88-92%) | 1.77 | 2.66/2.42/2.54 |
+Training cost: GDN base 21 s/step, GDN HMT 55 s/step (2 GPUs). The plain GDN holds the few synthetic needles well up to
+32K; RULER to 128K tests whether the fixed state saturates.
