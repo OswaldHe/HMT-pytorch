@@ -51,6 +51,7 @@ def parse():
     p.add_argument("--stage1_steps", type=int, default=0, help="HMT paper stage 1: first N steps with <=2 segments, no recall")
     p.add_argument("--save_every", type=int, default=0)
     p.add_argument("--val_limit", type=int, default=0, help="cap samples per validation set (0 = all)")
+    p.add_argument("--swa_window", type=int, default=0, help="base mode: sliding-window attention baseline (window)")
     p.add_argument("--micro_bs", type=int, default=1, help="HMT: max samples per segment-synchronous micro-batch")
     p.add_argument("--micro_tokens", type=int, default=49152, help="HMT: max tokens per micro-batch")
     for f in fields(HMTConfig):
@@ -210,7 +211,8 @@ def main():
     if args.val_limit:
         val = {k: v[:args.val_limit] for k, v in val.items()}
 
-    bb = load_backbone(args.backbone, dtype=torch.float32, gradient_checkpointing=not args.no_gc)
+    bb = load_backbone(args.backbone, dtype=torch.float32, gradient_checkpointing=not args.no_gc,
+                       swa_window=args.swa_window)
     model = HMT(bb, cfg) if args.mode == "hmt" else BaseLM(bb)
     if args.init_ckpt:
         sd = torch.load(os.path.join(args.init_ckpt, "model.pt"), map_location="cpu", weights_only=True)
@@ -348,7 +350,7 @@ def main():
 def save(model, args, cfg, ckpt_dir, step):
     sd = {k: v.detach().to(torch.bfloat16).cpu() for k, v in model.state_dict().items()}
     torch.save(sd, os.path.join(ckpt_dir, "model.pt"))
-    json.dump({"backbone": args.backbone, "mode": args.mode, "step": step,
+    json.dump({"backbone": args.backbone, "mode": args.mode, "step": step, "swa_window": args.swa_window,
                "hmt": cfg.to_dict() if args.mode == "hmt" else None, "args": vars(args)},
               open(os.path.join(ckpt_dir, "meta.json"), "w"), indent=1)
     print(f"saved {ckpt_dir} @ step {step}", flush=True)

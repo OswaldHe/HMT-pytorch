@@ -54,13 +54,18 @@ def doc_prefix(name, tokenizer):
 
 class Backbone(nn.Module):
     def __init__(self, name: str, dtype=torch.bfloat16, attn_impl: str = "sdpa", gradient_checkpointing=False,
-                 trust_remote_code=False):
+                 trust_remote_code=False, swa_window: int = 0):
         super().__init__()
         self.name = name
         from transformers import PretrainedConfig
         self.model_type = PretrainedConfig.get_config_dict(name)[0].get("model_type", "")
         kwargs = dict(dtype=dtype)
+        self.swa_window = swa_window
         if self.model_type.startswith("qwen3_5"):
+            if swa_window:
+                from hmt2.swa import register
+                register()
+                attn_impl = "hmt_swa"
             kwargs["attn_implementation"] = attn_impl
             self.family = "qwen3_5"
         elif self.model_type == "complex_kda":
@@ -72,6 +77,12 @@ class Backbone(nn.Module):
         self.lm = AutoModelForCausalLM.from_pretrained(name, trust_remote_code=trust_remote_code, **kwargs)
         if self.family == "complex_kda":
             _patch_complex_kda(self.lm)
+        if swa_window:
+            assert self.family == "qwen3_5", "SWA baseline is for attention / hybrid models"
+            self.lm.config.hmt_swa_window = swa_window
+            tc = getattr(self.lm.config, "text_config", None)
+            if tc is not None:
+                tc.hmt_swa_window = swa_window
         self.tokenizer = AutoTokenizer.from_pretrained(name, trust_remote_code=trust_remote_code)
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token

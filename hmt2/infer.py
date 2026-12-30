@@ -142,9 +142,11 @@ class EvalModel:
         self.mode = spec.get("mode", "base")
         ckpt = spec.get("ckpt")
         hmt_cfg = None
+        swa = spec.get("swa_window", 0)
         if ckpt:
             meta = json.load(open(os.path.join(ckpt, "meta.json")))
             backbone = meta["backbone"]
+            swa = swa or meta.get("swa_window", 0)
             if meta.get("hmt") is not None:
                 from dataclasses import fields as _f
                 known = {f.name for f in _f(HMTConfig)}
@@ -156,7 +158,8 @@ class EvalModel:
         if hmt_cfg is not None and spec.get("hmt"):
             for k, v in spec["hmt"].items():
                 setattr(hmt_cfg, k, v)
-        self.bb = load_backbone(backbone, dtype=torch.bfloat16)
+        self.swa = swa
+        self.bb = load_backbone(backbone, dtype=torch.bfloat16, swa_window=swa)
         self.tok = self.bb.tokenizer
         if self.mode == "hmt":
             self.model = HMT(self.bb, hmt_cfg)
@@ -201,7 +204,11 @@ class EvalModel:
         pad = self.tok.pad_token_id if self.tok.pad_token_id is not None else 0
         if self.mode in ("base", "trunc"):
             seqs = [middle_truncate(ids, self.spec.get("max_len")) for ids in ids_list]
-            outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, False, pad, self.eos_ids, stop_ids)
+            if self.swa:  # custom SWA kernel ignores padding masks -> no merged-cache batching
+                outs = [greedy_generate(self.bb, max_new_tokens, input_ids=torch.tensor([x], device=self.device),
+                                        eos_ids=self.eos_ids, stop_ids=stop_ids) for x in seqs]
+            else:
+                outs = greedy_generate_batch(self.bb, max_new_tokens, seqs, False, pad, self.eos_ids, stop_ids)
         else:
             seqs, caches = [], []
             self.last_recalled = []
