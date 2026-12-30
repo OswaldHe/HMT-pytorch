@@ -38,7 +38,7 @@ def _qwen35_gdn_forward(self, hidden_states, cache=None, attention_mask=None, **
         rec_prev = None
         x = F.pad(mixed, (K - 1, 0))
     end = x.shape[-1] - tail
-    new_conv = x[..., end - (K - 1):end]
+    new_conv = x[..., end - (K - 1):end].clone()  # copy: a view would keep the whole segment's conv input alive
     w = self.conv1d.weight.squeeze(1)
     y = F.conv1d(x, w.unsqueeze(1).to(x.dtype), None, groups=x.shape[1])
     y = F.silu(y).transpose(1, 2)

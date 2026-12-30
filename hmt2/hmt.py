@@ -284,7 +284,8 @@ class HMT(nn.Module):
             with torch.no_grad():
                 Qs = self.probe_queries(emb, pe)
                 sel = self.probe.chunk_scores(akeys, Qs, c)[None]
-                self.probe.last = (akeys, Qs)  # for analysis scripts (references only)
+                if getattr(self.probe, "keep_last", False):
+                    self.probe.last = (akeys, Qs)  # for analysis scripts (references only)
         aux, loss = {}, None
         tgt = []
         if evidence is not None:

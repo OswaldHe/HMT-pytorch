@@ -26,6 +26,7 @@ bbname = json.load(open(os.path.join(a.ckpt, "meta.json")))["backbone"] if a.ckp
 val = pickle.load(open(a.val or os.path.join(os.environ["HMT_WORK"], "data/train", bbname.replace("/", "__") + "_L16384", "val.pkl"), "rb"))
 c = m.model.cfg.episodic_chunk
 probe = m.model.probe
+probe.keep_last = True
 hits, n = None, 0
 store = []  # (per-head chunk scores [H_total, n_ch], targets)
 for name in a.sets:
