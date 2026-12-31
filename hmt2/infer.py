@@ -63,6 +63,42 @@ def _merge_hf_caches(caches, lens):
     return merged
 
 
+def _cat_state(xs):
+    x0 = xs[0]
+    if x0 is None:
+        return None
+    if torch.is_tensor(x0):
+        return torch.cat(xs, 0)
+    if isinstance(x0, (tuple, list)):
+        return type(x0)(_cat_state([x[i] for x in xs]) for i in range(len(x0)))
+    if isinstance(x0, dict):
+        return {k: _cat_state([x[k] for x in xs]) for k in x0}
+    return x0  # ints / bools (offsets, layout flags)
+
+
+def _merge_recurrent_caches(caches):
+    """Batch B=1 caches of purely recurrent models (fla Cache / ComplexKDACache): stack every state on dim 0.
+    No positions or padding are involved, so samples with different prefill lengths can be decoded together."""
+    import copy
+    c0 = caches[0]
+    merged = copy.copy(c0)
+    if hasattr(c0, "states") and isinstance(c0.states, dict):  # ComplexKDACache
+        merged.states = {li: _cat_state([c.states[li] for c in caches]) for li in c0.states}
+        return merged
+    if hasattr(c0, "layers"):  # fla Cache
+        layers = []
+        for li, L0 in enumerate(c0.layers):
+            L = copy.copy(L0)
+            L.state = _cat_state([c.layers[li].state for c in caches])
+            layers.append(L)
+        merged.layers = layers
+        return merged
+    raise NotImplementedError(type(c0))
+
+
+_RECURRENT_MERGE_OK = None  # None = not yet verified in this process
+
+
 @torch.no_grad()
 def greedy_generate_batch(bb, max_new_tokens, seqs, is_embeds, pad_id, eos_ids=(), stop_ids=(), init_caches=None):
     """Per-sample prefill (fast un-padded attention), then batched decoding over merged caches.
@@ -81,6 +117,8 @@ def greedy_generate_batch(bb, max_new_tokens, seqs, is_embeds, pad_id, eos_ids=(
             lens.append(len(x))
         caches.append(pkv)
         firsts.append(bb.logits(h[:, -1]).argmax(-1))
+    if B > 1 and not isinstance(caches[0], DynamicCache) and bb.family in ("fla", "complex_kda"):
+        return _decode_recurrent_batch(bb, max_new_tokens, caches, firsts, eos_ids, stop_ids)
     if B == 1 or not isinstance(caches[0], DynamicCache):
         outs = []
         for b in range(B):  # sequential fallback
@@ -113,6 +151,49 @@ def greedy_generate_batch(bb, max_new_tokens, seqs, is_embeds, pad_id, eos_ids=(
                            past_key_values=pkv, use_cache=True)
         pos = pos + 1
         nxt = bb.logits(h[:, -1]).argmax(-1)
+    return outs
+
+
+def _decode_recurrent_batch(bb, max_new_tokens, caches, firsts, eos_ids, stop_ids):
+    """Batched decoding for recurrent models; verified once against per-sample decoding, else falls back."""
+    import copy
+    global _RECURRENT_MERGE_OK
+    B = len(caches)
+    if _RECURRENT_MERGE_OK is False:
+        return [_decode_one(bb, max_new_tokens, caches[b], firsts[b], eos_ids, stop_ids) for b in range(B)]
+    check = _RECURRENT_MERGE_OK is None
+    ref = None
+    if check:  # decode the first two samples alone on deep copies of their caches
+        ref = [_decode_one(bb, max_new_tokens, copy.deepcopy(caches[b]), firsts[b], eos_ids, stop_ids) for b in range(2)]
+    try:
+        pkv = _merge_recurrent_caches(caches)
+        nxt = torch.cat(firsts)
+        outs = [[] for _ in range(B)]
+        done = [False] * B
+        for _ in range(max_new_tokens):
+            for b, t in enumerate(nxt.tolist()):
+                if done[b]:
+                    continue
+                if t in eos_ids:
+                    done[b] = True
+                    continue
+                outs[b].append(t)
+                if t in stop_ids:
+                    done[b] = True
+            if all(done):
+                break
+            h, pkv = bb.hidden(input_ids=nxt[:, None], past_key_values=pkv, use_cache=True)
+            nxt = bb.logits(h[:, -1]).argmax(-1)
+    except Exception as e:  # pragma: no cover
+        print(f"[recurrent batched decode disabled: {e!r}]", flush=True)
+        _RECURRENT_MERGE_OK = False
+        return [_decode_one(bb, max_new_tokens, caches[b], firsts[b], eos_ids, stop_ids) for b in range(B)]
+    if check:
+        agree = all(o[:16] == r[:16] for o, r in zip(outs[:2], ref))
+        _RECURRENT_MERGE_OK = bool(agree)
+        print(f"[recurrent batched decode check: {'OK' if agree else 'MISMATCH -> per-sample decoding'}]", flush=True)
+        if not agree:
+            return ref + [_decode_one(bb, max_new_tokens, caches[b], firsts[b], eos_ids, stop_ids) for b in range(2, B)]
     return outs
 
 
