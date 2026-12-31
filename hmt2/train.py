@@ -51,6 +51,9 @@ def parse():
     p.add_argument("--stage1_steps", type=int, default=0, help="HMT paper stage 1: first N steps with <=2 segments, no recall")
     p.add_argument("--save_every", type=int, default=0)
     p.add_argument("--val_limit", type=int, default=0, help="cap samples per validation set (0 = all)")
+    p.add_argument("--lora_r", type=int, default=0, help="LoRA rank for the backbone (0 = full fine-tuning)")
+    p.add_argument("--lora_alpha", type=int, default=32)
+    p.add_argument("--lora_targets", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,in_proj_qkv,in_proj_z,out_proj")
     p.add_argument("--zero1", action="store_true", help="shard AdamW states across ranks (ZeRO-1; identical math)")
     p.add_argument("--summary_mb", type=int, default=16, help="segments per summary forward (memory only)")
     p.add_argument("--swa_window", type=int, default=0, help="base mode: sliding-window attention baseline (window)")
@@ -213,8 +216,19 @@ def main():
     if args.val_limit:
         val = {k: v[:args.val_limit] for k, v in val.items()}
 
-    bb = load_backbone(args.backbone, dtype=torch.float32, gradient_checkpointing=not args.no_gc,
-                       swa_window=args.swa_window)
+    bb = load_backbone(args.backbone, dtype=torch.bfloat16 if args.lora_r else torch.float32,
+                       gradient_checkpointing=not args.no_gc, swa_window=args.swa_window)
+    if args.lora_r:
+        # frozen bf16 backbone + fp32 LoRA adapters on its linear layers (HMT parameters stay fully trainable)
+        from peft import LoraConfig, get_peft_model
+        lcfg = LoraConfig(r=args.lora_r, lora_alpha=args.lora_alpha, lora_dropout=0.0,
+                          target_modules=args.lora_targets.split(","), bias="none")
+        bb.lm = get_peft_model(bb.lm, lcfg, autocast_adapter_dtype=True)
+        for n, p_ in bb.lm.named_parameters():
+            if "lora_" in n:
+                p_.data = p_.data.float()
+        if rank == 0:
+            bb.lm.print_trainable_parameters()
     model = HMT(bb, cfg) if args.mode == "hmt" else BaseLM(bb)
     if args.init_ckpt:
         sd = torch.load(os.path.join(args.init_ckpt, "model.pt"), map_location="cpu", weights_only=True)
@@ -362,6 +376,10 @@ def main():
 
 
 def save(model, args, cfg, ckpt_dir, step):
+    if getattr(args, "lora_r", 0):
+        # merge LoRA into the base weights so checkpoints load like full fine-tunes
+        bb = model.bb
+        bb.lm = bb.lm.merge_and_unload()
     sd = {k: v.detach().to(torch.bfloat16).cpu() for k, v in model.state_dict().items()}
     torch.save(sd, os.path.join(ckpt_dir, "model.pt"))
     import subprocess
