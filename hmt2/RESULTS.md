@@ -1,5 +1,7 @@
 # HMT v2 results (held-out splits)
 
+![RULER scaling](ruler_scaling.png)
+
 ### backbone: gdn
 ## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
 

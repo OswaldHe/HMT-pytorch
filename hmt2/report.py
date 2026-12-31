@@ -36,7 +36,8 @@ def load_ruler_test(split="test"):
         if name.startswith("_") or not os.path.exists(os.path.join(d, "scores.json")):
             continue
         meta = json.load(open(os.path.join(d, "meta.json")))
-        assert meta.get("data_tag") == split and meta.get("limit") is None, (name, meta.get("data_tag"))
+        assert meta.get("data_tag") == split, (name, meta.get("data_tag"))
+        assert meta.get("limit") is None or (name.startswith("q4b_") and meta.get("limit") == 25), (name, meta.get("limit"))
         rows = _rows(d)
         per = {}
         for r in rows:
@@ -65,14 +66,17 @@ def backbone_of(name):
 def ruler_section(R, split, md):
     if R:
         lengths = sorted(set.intersection(*[set(v["per"]) for v in R.values()]))
-        md += [f"## RULER NIAH `{split}` split (50 samples/task, avg of 8 tasks, 95% CI)", "",
+        lims = {v["meta"].get("limit") or 50 for v in R.values()}
+        assert len(lims) == 1, lims
+        nper = lims.pop()
+        md += [f"## RULER NIAH `{split}` split ({nper} samples/task, avg of 8 tasks, 95% CI)", "",
                "| model | git | " + " | ".join(f"{L // 1024}K" for L in lengths) + " | OOM |",
                "|---|---|" + "---|" * (len(lengths) + 1)]
         for name, v in R.items():
             cells = []
             for L in lengths:
                 sc = v["scores"][str(L)]
-                assert sc["n"] == 400, (name, L, sc["n"])
+                assert sc["n"] == 8 * nper, (name, L, sc["n"])
                 cells.append(f"{sc['avg']:.1f} [{sc['ci95'][0]:.0f},{sc['ci95'][1]:.0f}]")
             md.append(f"| {name} | {v['meta'].get('git', '?')[:7]}{'*' if v['meta'].get('dirty') else ''} | "
                       + " | ".join(cells) + f" | {v['oom']} |")
@@ -91,10 +95,59 @@ def ruler_section(R, split, md):
             md.append("")
 
 
+# one fixed colour per role in every panel (validated categorical slots 1-3)
+ROLE = {"hmt": ("#257de0", "-"), "base": ("#f47230", "--"), "ref": ("#00b894", ":")}
+PANELS = [  # (backbone, title, [(run, label, role)])
+    ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_L2k", "HMT v2.2", "hmt"), ("q08_swa8k_ft", "SWA-8K (memory-matched)", "base"),
+                             ("q08_base_ft_full", "full attention (reference)", "ref")]),
+    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"), ("q4b_swa8k_ft", "SWA-8K (memory-matched)", "base"),
+                                           ("q4b_base_ft", "full attention (reference)", "ref")]),
+    ("gdn", "Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT v2.2", "hmt"), ("gdn_base_ft", "GDN", "base")]),
+    ("kda", "Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT v2.2", "hmt"), ("kda_base_ft", "KDA", "base")]),
+    ("gka", "Gated KalmaNet 1.3B", [("gka_hmt_v22", "GKA + HMT v2.2", "hmt"), ("gka_base_ft", "GKA", "base")]),
+]
+
+
+def plot_scaling(R, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    panels = [(t, [(R[r], lab, ro) for r, lab, ro in runs if r in R]) for _, t, runs in PANELS]
+    panels = [(t, rs) for t, rs in panels if rs]
+    if not panels:
+        return
+    plt.rcParams.update({"font.size": 10, "axes.edgecolor": "#cccccc", "axes.labelcolor": "#191919",
+                         "xtick.color": "#666666", "ytick.color": "#666666"})
+    fig, axes = plt.subplots(1, len(panels), figsize=(3.6 * len(panels), 3.4), sharey=True, squeeze=False)
+    for ax, (title, rs) in zip(axes[0], panels):
+        for v, lab, role in rs:
+            Ls = sorted(int(L) for L in v["scores"])
+            ys = [v["scores"][str(L)]["avg"] for L in Ls]
+            col, ls = ROLE[role]
+            ax.plot(Ls, ys, ls, color=col, lw=2, marker="o", ms=5, label=lab)
+        ax.set_xscale("log", base=2)
+        ax.set_xticks([4096, 16384, 65536, 131072], ["4K", "16K", "64K", "128K"])
+        ax.minorticks_off()
+        ax.set_ylim(0, 100)
+        ax.grid(axis="y", color="#eeeeee", lw=0.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.set_title(title, fontsize=10, color="#191919")
+        ax.set_xlabel("context length")
+        ax.legend(frameon=False, fontsize=8, loc="lower left", labelcolor="#191919")
+    axes[0][0].set_ylabel("RULER NIAH avg (8 tasks)")
+    fig.suptitle("Held-out RULER: accuracy vs context length", fontsize=11, color="#191919", x=0.01, ha="left")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
 def main():
     md = ["# HMT v2 results (held-out splits)", ""]
     for split in ["test", "test2"]:
         R = load_ruler_test(split)
+        if R and split == "test":
+            plot_scaling(R, os.path.join(RES, "ruler_scaling.png"))
+            md += ["![RULER scaling](ruler_scaling.png)", ""]
         if R:
             groups = {}
             for n, v in R.items():
@@ -144,6 +197,8 @@ def main():
             md += ["", "Paired difference of the 16-task average (same items, 95% bootstrap CI):", ""]
             for h in hm:
                 for b in bs:
+                    if backbone_of(h) != backbone_of(b):
+                        continue
                     a_, b_ = items[h], items[b]
                     tasks = sorted(set(a_) & set(b_))
                     keys = {t: sorted(set(a_[t]) & set(b_[t])) for t in tasks}
