@@ -5,7 +5,14 @@
 
 | model | git | 4K | 8K | 16K | 32K | 64K | 128K | OOM |
 |---|---|---|---|---|---|---|---|---|
+| gdn_base_ft | 5bf8d69 | 60.7 [59,63] | 47.9 [45,51] | 34.0 [31,37] | 17.0 [15,19] | 15.4 [14,18] | 10.4 [8,12] | 0 |
 | gdn_hmt_v22 | c2118fb | 57.8 [56,60] | 50.8 [48,53] | 53.0 [50,56] | 45.7 [43,48] | 50.7 [48,53] | 46.1 [43,49] | 0 |
+
+### Paired differences (HMT - baseline, same test items, 95% bootstrap CI)
+
+| pair | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| gdn_hmt_v22 - gdn_base_ft | -2.9 [-5,-1] | +2.8 [+0,+5] | +19.0 [+16,+23] | +28.7 [+26,+32] | +35.3 [+32,+38] | +35.6 [+32,+39] |
 
 ### backbone: q08
 ## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
@@ -43,12 +50,15 @@
 |---|---|---|---|---|---|---|---|
 | q08_base_ft_full | 25.85 | 20.56 | 23.27 | 59.63 | 2.25 | 36.64 | 29.11 |
 | q08_hmt_v22_L2k | 25.46 | 25.35 | 23.21 | 59.17 | 5.00 | 31.38 | 29.52 |
+| q08_hmt_v22_lite | 25.38 | 22.62 | 22.94 | 59.35 | 4.75 | 31.59 | 28.97 |
 | q08_swa8k_ft | 21.49 | 19.83 | 22.82 | 59.35 | 3.75 | 35.70 | 28.09 |
 
 Paired difference of the 16-task average (same items, 95% bootstrap CI):
 
 * q08_hmt_v22_L2k - q08_base_ft_full: +0.42 [-0.43, +1.24]
 * q08_hmt_v22_L2k - q08_swa8k_ft: +1.44 [+0.59, +2.31]
+* q08_hmt_v22_lite - q08_base_ft_full: -0.13 [-0.94, +0.77]
+* q08_hmt_v22_lite - q08_swa8k_ft: +0.88 [+0.10, +1.79]
 
 ## Inference efficiency (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 
