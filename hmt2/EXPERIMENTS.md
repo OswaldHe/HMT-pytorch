@@ -183,7 +183,9 @@ Training cost: GDN base 21 s/step, GDN HMT 55 s/step (2 GPUs). The plain GDN hol
 | model | 4K | 8K | 16K | 32K | 64K | 128K |
 |---|---|---|---|---|---|---|
 | GDN-1.3B + HMT v2.2 | 57.8 | 50.8 | 53.0 | 45.7 | 50.7 | 46.1 |
-| GDN-1.3B FT (the SSM itself) | (running) | | | | | |
+| GDN-1.3B FT (the SSM itself) | 60.7 | 47.9 | 34.0 | 17.0 | 15.4 | 10.4 |
+Paired (same items) HMT v2.2 - SSM: -2.9 [-5,-1] / +2.8 [+0,+5] / +19.0 / +28.7 / +35.3 / +35.6 (95% CIs) ->
+HMT flattens the SSM's length decay; small loss at 4K where the SSM state is not yet saturated.
 GDN+HMT is ~flat over length (recall_hit 47->99%); multikey_2/3 = 0 at all lengths (reader failure: re-read spans
 far from the question / dense same-form distractors / uuid copying).
 
