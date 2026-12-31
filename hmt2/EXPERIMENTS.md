@@ -236,3 +236,9 @@ Protocol (`preregistered.json` -> q4b_*; `_note_q4b`):
 - Evidence recall_hit 48% (4K) -> 77-80% (16K-128K). Gains concentrate in single_2/3, multivalue, multiquery; multikey_2/3
   stay 0 for both (the UUID-key variants -- neither model learned them at 1.3B/300 steps).
 - Batched decoding for recurrent caches was self-checked against per-sample greedy decoding at the start of both evals (OK).
+
+### 4B eval data (2026-12-31 08:15)
+The first rt_q4b_swa8k run failed at load time: RULER data dirs are keyed by tokenizer name and none existed for the 4B model.
+Qwen3.5-4B-Base and -0.8B-Base have byte-identical tokenizer.json / vocab.json / merges.txt (only the chat template's
+thinking default differs, unused by raw RULER prompts), so `data/ruler_test/Qwen__Qwen3.5-4B-Base` is a symlink to the
+0.8B seed-7 split: the 4B models see exactly the same token ids; --limit 25 takes the first 25 of the 50 items per task.
