@@ -222,3 +222,17 @@ Protocol (`preregistered.json` -> q4b_*; `_note_q4b`):
 - Eval: RULER held-out seed-7 split, 25 samples/task, 4K/16K/64K/128K; LongBench (contamination exclusions as for 0.8B).
 - A functional LoRA test (`tests/test_q4b_lora.py`, forward+backward at 14K+ tokens for SWA and HMT) runs first in the heads
   job; training jobs depend on it succeeding.
+
+## KDA-1.3B held-out RULER (seed 7, 50/task) -- pre-registered kda_hmt_v22 vs the SSM itself (2026-12-30 21:15)
+
+| model | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| KDA + HMT v2.2 (as registered) | 56.4 | 53.4 | 48.4 | 43.6 | 42.7 | 36.9 |
+| KDA FT (the SSM itself) | 55.6 | 48.8 | 33.2 | 17.9 | 15.2 | 12.8 |
+| paired diff [95% CI] | +0.8 [-2,+3] | +4.6 [+2,+8] | +15.1 [+12,+18] | +25.6 [+22,+29] | +27.4 [+24,+31] | +24.1 [+21,+27] |
+
+- Training: 4 GPUs with ZeRO-1 (2-GPU attempts OOMed; optimizer sharding does not change the math); 300 steps, same data,
+  lr, batch as kda_base_ft. Final val: synth exact 96/85/75% (8/16/32K) vs base 98/94/75%; LongAlign loss 1.605 vs 1.621.
+- Evidence recall_hit 48% (4K) -> 77-80% (16K-128K). Gains concentrate in single_2/3, multivalue, multiquery; multikey_2/3
+  stay 0 for both (the UUID-key variants -- neither model learned them at 1.3B/300 steps).
+- Batched decoding for recurrent caches was self-checked against per-sample greedy decoding at the start of both evals (OK).
