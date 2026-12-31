@@ -207,3 +207,18 @@ would have crashed); prereg enforcement for any test* split; report pairs only s
 were meaningless). Disclosures: pg19 probe queries come from the last 64 target tokens of LM samples (pg19 val loss
 slightly optimistic for HMT; not used as a claim); LongBench memory match vs SWA-8K holds for the 97.4% of items <=32K
 tokens (2.6% up to 67K where v2.2 state 147 MB > SWA-8K 137 MB); token ids (8 B/token) not counted in bench state.
+
+## Qwen3.5-4B-Base study (added 2026-12-30 19:00 on user request; registered before any 4B run)
+
+Why 4B: the largest 2026 Qwen3.5 base model whose 16K-token training fits the 4-GPU / 320 GB budget alongside the SSM queue
+(9B would need FSDP plus LoRA across all 4 GPUs for ~2 days). Same hybrid layout as 0.8B (24 GDN + 8 gated-attention layers,
+partial RoPE, 262K context).
+
+Protocol (`preregistered.json` -> q4b_*; `_note_q4b`):
+- LoRA r=16/alpha=32 on every backbone linear layer, frozen bf16 base, embeddings frozen; HMT parameters fully trained (fp32).
+  Identical budget for every arm: 250 steps x 16 samples, same Qwen-tokenizer mixture, LoRA lr 1e-4, HMT lr 2e-4.
+- Arms: SWA-8K (memory-matched baseline), HMT v2.2 (same recipe as 0.8B; probe heads re-chosen on the 4B base model with the
+  training-data rule, `analyze_heads`); full attention is the reference if GPU time allows.
+- Eval: RULER held-out seed-7 split, 25 samples/task, 4K/16K/64K/128K; LongBench (contamination exclusions as for 0.8B).
+- A functional LoRA test (`tests/test_q4b_lora.py`, forward+backward at 14K+ tokens for SWA and HMT) runs first in the heads
+  job; training jobs depend on it succeeding.
