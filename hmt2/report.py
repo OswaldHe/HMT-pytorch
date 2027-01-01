@@ -156,11 +156,11 @@ PANELS = [  # (backbone, title, [(run, label, role)])
     # 0.8B: pre-registered memory-capped pair v2.2-lite vs SWA-8K. Measured state (post-fix definition): lite
     # 80-104 MB up to 64K, 127 MB at 128K vs SWA-8K 120 MB flat -> lite holds <= SWA-8K state up to 64K, +6% at 128K.
     ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", "hmt"),
-                             ("q08_swa8k_ft", "SWA-8K (state >= lite to 64K; lite +6% at 128K)", "base"),
+                             ("q08_swa8k_ft", "SWA-8K (state >= lite up to 64K)", "base"),
                              ("q08_base_ft_full", "full attention (reference)", "ref")]),
     # 4B: SWA-6K 253 MB flat vs HMT v2.2 228-258 MB (+1.7% at 128K).
     ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"),
-                                           ("q4b_swa6k_ft", "SWA-6K (state-matched, within 2%)", "base"),
+                                           ("q4b_swa6k_ft", "SWA-6K (state-matched)", "base"),
                                            ("q4b_base_ft", "full attention (reference)", "ref")]),
     ("gdn", "Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT v2.2", "hmt"), ("gdn_base_ft", "GDN", "base")]),
     ("kda", "Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT v2.2", "hmt"), ("kda_base_ft", "KDA", "base")]),
@@ -178,7 +178,7 @@ def plot_scaling(R, path):
         return
     plt.rcParams.update({"font.size": 10, "axes.edgecolor": "#cccccc", "axes.labelcolor": "#191919",
                          "xtick.color": "#666666", "ytick.color": "#666666"})
-    fig, axes = plt.subplots(1, len(panels), figsize=(3.6 * len(panels), 3.4), sharey=True, squeeze=False)
+    fig, axes = plt.subplots(1, len(panels), figsize=(3.6 * len(panels), 4.0), sharey=True, squeeze=False)
     for ax, (title, rs) in zip(axes[0], panels):
         for v, lab, role in rs:
             Ls = sorted(int(L) for L in v["scores"])
@@ -193,7 +193,7 @@ def plot_scaling(R, path):
         ax.spines[["top", "right"]].set_visible(False)
         ax.set_title(title, fontsize=10, color="#191919")
         ax.set_xlabel("context length")
-        ax.legend(frameon=False, fontsize=8, loc="lower left", labelcolor="#191919")
+        ax.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0.0, -0.22), labelcolor="#191919")
     axes[0][0].set_ylabel("RULER NIAH avg (8 tasks)")
     fig.suptitle("Held-out RULER: accuracy vs context length", fontsize=11, color="#191919", x=0.01, ha="left")
     fig.tight_layout()
