@@ -350,11 +350,36 @@ and higher transient peak beyond 32K.
   | backbone, tokens | old peak | write-once peak | loss / gradients |
   |---|---|---|---|
   | GKA 11.7K | 29.38 GiB | 13.26 GiB | identical; grad difference exactly 0 |
-  | GKA 16.0K | 30.99 GiB | 14.63 GiB (repeat run 14.63: no carry-over) | identical |
+  | GKA 16.0K | 30.99 GiB | 14.63 GiB (write-once twice in a row: 14.63 both, no carry-over) | identical |
   | GDN 11.7K | 24.78 GiB | 13.17 GiB | identical; grad difference exactly 0 |
+  The old code also carried memory over between steps: a write-once run right after an old-code run peaked at 19.3
+  (GDN) / 22.8 GiB (GKA) instead of 13.2 -- the carrier still held the old run's rewritten graph-carrying states.
+  Real training confirms it: the relaunched GKA v2.2 run reproduces the failed attempt's step-1 grad norm / losses to
+  all printed digits (29.418073654174805, longalign 2.5049048151288713) with 28.3 instead of 45.5 GB per GPU.
   Bit-identical math, so every earlier HMT run (Qwen 0.8B/4B, GDN, KDA) is unaffected in value -- they just used ~2x
   the activation memory needed. Evaluation is unaffected (no recompute without grad; one dict per backbone call).
 - Tried first and discarded: a nested reentrant checkpoint around the token mixer. It lowered the old peak (29.4 -> 22.8
   GiB) but costs more than write-once (GDN 23.5 vs 15.1 GiB), needs DDP replaced by a manual all-reduce, and changes
   gradients by 0.59% (bf16 accumulation order: autocast caches one bf16 weight copy per forward, so the un-nested path
   sums a weight's per-call gradients in bf16; with the cast cache off the gap is 2e-8). Code removed.
+
+### Review #5 (2027-01-01, after the memory fix / new splits) and responses
+- B1 LongBench-E split v1 took the first 100 items per task in file order; the files are sorted by length bucket, so it
+  was ~91% <4K words and 0% >=8K -- useless for long-context claims. B2 its freshness rule (md5 of context[:2000] +
+  question) let v1 test questions through with a different context (triviaqa 70/100, trec 43/100, passage_retrieval
+  11/100) and qasper items on v1 papers. Both fixed before any use: documents matching any v1 document and questions
+  matching a v1 question of the same task are excluded; 25 items per task per length bucket (<4K, 4-8K, >=8K words) are
+  drawn with a fixed seed as test, the rest are the dev pool (the only items tuning may use).
+- C1 SWA-6K was pre-registered 19 minutes after seeing the 4B LongBench result (HMT - SWA-8K = -1.51 [-2.59, -0.45]).
+  The original pre-registration named SWA-8K as the memory match from estimates that the later measurement contradicted
+  (SWA-8K 362 MB vs HMT 244-285 MB). The user's rule (SWA at similar memory to HMT) justifies SWA-6K, but it is a
+  correction made after a result: both SWA-8K and SWA-6K are reported as headline comparisons.
+- C2 SWA-6K's 295 MB is extrapolated; the fixed part (93.9 MB) includes the benchmark's last-chunk hidden states, whose
+  chunk size is min(8192, W), so a measured SWA-6K is expected at ~284 MB -- a tie with HMT's 285 MB at 128K and 16-21%
+  above HMT at 8-16K. To be re-measured with bench_efficiency after training rather than extrapolated.
+- C3 The memory match is on persistent state only. HMT's transient peak (prefill of the final segment with the re-read
+  chunks) is 0.69/0.80/1.86/2.13/2.30 GB at 8-128K vs SWA-8K's flat 1.26-1.57 GB: above SWA from 32K. Reported as such.
+- C4 The write-once A/B covered only the fla path through forward_sample; a Qwen3.5 A/B through train.py's batched
+  entry point (model(samples=...)) is queued (scripts/state_write_once_qwen_job.sh).
+- C6 Contamination screen: 5 random 12-gram probes per item catch a partial overlap of fraction f with probability
+  1-(1-f)^5 (weak for multi-document contexts); PG19 not screened (no LongBench-E task uses books).

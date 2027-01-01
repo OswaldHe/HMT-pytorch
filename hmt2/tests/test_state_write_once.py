@@ -16,12 +16,19 @@ p.add_argument("--backbone", required=True); p.add_argument("--init_ckpt", defau
 p.add_argument("--data", required=True); p.add_argument("--heads", required=True)
 p.add_argument("--min_len", type=int, default=11500); p.add_argument("--max_len", type=int, default=12500)
 p.add_argument("--seq", default="W,R,W"); p.add_argument("--no_cast_cache", action="store_true")
+p.add_argument("--cfg_from", default=None, help="meta.json of a training run: use its HMT config (hmt__* args)")
+p.add_argument("--batch", type=int, default=0, help="N>0: train.py's path, model(samples=...) on N prepped samples")
 a = p.parse_args()
 torch.manual_seed(0)
 cfg = HMTConfig(segment_len=2048, num_mem=8, num_sensory=32, mem_norm=True, recall_norm=True, query_full=True,
                 episodic_topk=24, episodic_chunk=128, episodic_tf=0.5, episodic_loss=0.0, carry_state=True,
                 carry_clean=True, episodic_neighbors=1, episodic_merge=True, episodic_attn=24,
                 episodic_attn_int8=True, episodic_attn_heads=a.heads)
+if a.cfg_from:
+    import json
+    from dataclasses import fields
+    ma = json.load(open(a.cfg_from)); ma = ma.get("args", ma)
+    cfg = HMTConfig(**{f.name: ma[f"hmt__{f.name}"] for f in fields(HMTConfig) if f"hmt__{f.name}" in ma})
 cfg.min_first_seg = max(cfg.min_first_seg, cfg.episodic_chunk)
 bb = load_backbone(a.backbone, dtype=torch.float32, gradient_checkpointing=True)
 m = HMT(bb, cfg)
@@ -30,7 +37,19 @@ if a.init_ckpt:
     m.load_state_dict({("bb." + k if not k.startswith("bb.") else k): v for k, v in sd.items()}, strict=False)
 m = m.cuda().train(); m.summary_mb = 4
 tr = pickle.load(open(os.path.join(a.data, "train.pkl"), "rb"))
-s = next(x for x in tr if x["type"] == "synth" and a.min_len <= len(x["ids"]) <= a.max_len)
+pool = [x for x in tr if x["type"] == "synth" and a.min_len <= len(x["ids"]) <= a.max_len]
+s = pool[0]
+if a.batch:
+    from hmt2.train import prep_sample, n_segments
+    ns0 = None
+    bsamples = []
+    for x in pool:
+        d = prep_sample(x, types.SimpleNamespace(), cfg, "cuda")
+        if ns0 is None or n_segments(d, cfg) == ns0:
+            ns0 = n_segments(d, cfg); bsamples.append(d)
+        if len(bsamples) == a.batch:
+            break
+    print(f"batched path: {len(bsamples)} samples, {ns0} segments each, lens {[len(d['ids']) for d in bsamples]}")
 
 
 def step(cfgname):
@@ -39,7 +58,7 @@ def step(cfgname):
     torch.cuda.synchronize(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
     random.seed(1); torch.manual_seed(1)
     with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=not a.no_cast_cache):
-        out = forward_sample(m, s, types.SimpleNamespace(mode="hmt"), cfg, "cuda")
+        out = m(samples=bsamples) if a.batch else forward_sample(m, s, types.SimpleNamespace(mode="hmt"), cfg, "cuda")
     loss = out["loss"].item()
     out["loss"].backward(); torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() / 2**30
