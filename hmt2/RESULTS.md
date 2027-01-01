@@ -102,15 +102,20 @@
 | q08_base_ft_full | 25.85 | 20.56 | 23.27 | 59.63 | 2.25 | 36.64 | 29.11 |
 | q08_hmt_v22_L2k | 25.46 | 25.35 | 23.21 | 59.17 | 5.00 | 31.38 | 29.52 |
 | q08_hmt_v22_lite | 25.38 | 22.62 | 22.94 | 59.35 | 4.75 | 31.59 | 28.97 |
+| q08_swa2k_ft | 16.08 | 15.03 | 19.49 | 50.52 | 1.75 | 35.45 | 23.61 |
 | q08_swa8k_ft | 21.49 | 19.83 | 22.82 | 59.35 | 3.75 | 35.70 | 28.09 |
+| q4b_hmt_v22 | 41.47 | 45.45 | 27.90 | 69.43 | 23.75 | 62.10 | 45.28 |
 | q4b_swa8k_ft | 38.55 | 45.03 | 27.13 | 70.17 | 36.25 | 66.75 | 46.79 |
 
 Paired difference of the 16-task average (same items, 95% bootstrap CI):
 
 * q08_hmt_v22_L2k - q08_base_ft_full: +0.42 [-0.43, +1.24]
+* q08_hmt_v22_L2k - q08_swa2k_ft: +5.91 [+5.01, +6.80]
 * q08_hmt_v22_L2k - q08_swa8k_ft: +1.44 [+0.59, +2.31]
 * q08_hmt_v22_lite - q08_base_ft_full: -0.13 [-0.94, +0.77]
+* q08_hmt_v22_lite - q08_swa2k_ft: +5.36 [+4.51, +6.19]
 * q08_hmt_v22_lite - q08_swa8k_ft: +0.88 [+0.10, +1.79]
+* q4b_hmt_v22 - q4b_swa8k_ft: -1.51 [-2.59, -0.45]
 
 ## Inference efficiency, Qwen3.5-0.8B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 
