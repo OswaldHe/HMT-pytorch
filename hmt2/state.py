@@ -11,6 +11,7 @@ forward pass.  Outputs are written to a fresh dict (`hmt_state_out`).
 from __future__ import annotations
 
 import contextlib
+import os
 
 import torch
 import torch.nn.functional as F
@@ -96,6 +97,23 @@ class _LayerCache:
         return self.new
 
 
+_OWN_STATES = os.environ.get("HMT_NO_STATE_CLONE", "0") != "1"  # env switch only for the A/B equivalence test
+
+
+def _own(x):
+    """Copy carried-state tensors out of the layer's activations. The conv states returned by fla's ShortConvolution
+    are slices (views) of the segment's full q/k/v projections, so holding them across segments (needed for BPTT)
+    pinned every segment's projections: ~16 GiB at 8-12K tokens for GKA (profile 2026-12-31). clone() is
+    differentiable and value-identical, so this changes memory only."""
+    if torch.is_tensor(x):
+        return x.clone()
+    if isinstance(x, (tuple, list)):
+        return type(x)(_own(y) for y in x)
+    if isinstance(x, dict):
+        return {k: _own(v) for k, v in x.items()}
+    return x
+
+
 def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values=None, use_cache=False,
                        output_attentions=False, **kwargs):
     st_in = kwargs.pop("hmt_state_in", None)
@@ -113,7 +131,7 @@ def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values
     finally:
         self._hmt_wm = None
     if st_out is not None:
-        st_out[self.layer_idx] = c.new
+        st_out[self.layer_idx] = _own(c.new) if _OWN_STATES else c.new
     return out[0], out[1], past_key_values
 
 

@@ -248,7 +248,7 @@ thinking default differs, unused by raw RULER prompts), so `data/ruler_test/Qwen
 | model | 4K | 16K | 64K | 128K |
 |---|---|---|---|---|
 | 4B + HMT v2.2 (LoRA) | 99.1 | 98.5 | 97.1 | 92.5 |
-| 4B SWA-8K (LoRA; memory match estimated, measurement queued) | 99.1 | 50.6 | 10.6 | 5.0 |
+| 4B SWA-8K (LoRA; measured state 362 MB >= HMT's 244-285 MB) | 99.1 | 50.6 | 10.6 | 5.0 |
 | paired diff [95% CI] | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
 
 - Evidence recall_hit 42% (4K, where the segment itself holds most of the context) -> 90/98/98% at 16K/64K/128K.
@@ -317,3 +317,16 @@ Concerns and resolutions:
 - Full-attention 4B reference runs on c01 (partially leaked VRAM): its RULER OOM column must be 0, else re-run.
 - Python `random` was unseeded (episodic teacher forcing) -> seeded per rank from this commit on (reproducibility only).
 - GDN cost table: 8K values filled in; latency/peak ranges stated per length (see above).
+
+### Qwen3.5-4B measured inference cost (bench_q4b, 2026-12-31 20:40; resolves review #4 blocker 2)
+
+| | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|
+| SWA-8K state MB | 362 | 362 | 362 | 362 | 362 |
+| HMT v2.2 state MB | 244 | 252 | 267 | 278 | 285 |
+| SWA-8K latency s | 2.5 | 3.7 | 6.0 | 10.6 | 19.8 |
+| HMT v2.2 latency s | 3.5 | 4.9 | 7.8 | 13.7 | 25.2 |
+| SWA-8K / HMT peak extra GB | 1.26 / 0.69 | 1.57 / 0.80 | 1.57 / 1.86 | 1.57 / 2.13 | 1.57 / 2.30 |
+
+HMT holds less persistent state than SWA-8K at every measured length (the baseline is memory-advantaged), at 1.3-1.4x latency
+and higher transient peak beyond 32K.

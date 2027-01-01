@@ -102,7 +102,7 @@ PANELS = [  # (backbone, title, [(run, label, role)])
     # v2.2 itself (192 MB at 128K) sits between SWA-8K and SWA-16K and is compared with both in the tables.
     ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", "hmt"), ("q08_swa8k_ft", "SWA-8K (state-matched)", "base"),
                              ("q08_base_ft_full", "full attention (reference)", "ref")]),
-    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"), ("q4b_swa8k_ft", "SWA-8K", "base"),
+    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"), ("q4b_swa8k_ft", "SWA-8K (more state than HMT)", "base"),
                                            ("q4b_base_ft", "full attention (reference)", "ref")]),
     ("gdn", "Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT v2.2", "hmt"), ("gdn_base_ft", "GDN", "base")]),
     ("kda", "Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT v2.2", "hmt"), ("kda_base_ft", "KDA", "base")]),
