@@ -51,7 +51,10 @@ def load_task(task, limit=None, split="v1"):
         for i, r in enumerate(rows):
             r["_idx"] = i
         return rows[:limit] if limit else rows
-    keep = set(e_manifest()[split[2:]][task])
+    if split == "e_devsmall":
+        keep = set(json.load(open(os.path.join(HERE, "longbench_e_devsmall.json")))["dev_small"][task])
+    else:
+        keep = set(e_manifest()[split[2:]][task])
     rows = []
     for i, line in enumerate(open(os.path.join(DATA, f"{task}_e.jsonl"))):
         r = json.loads(line)
@@ -219,7 +222,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["run", "score"])
     p.add_argument("--tasks", nargs="+", default=None)
-    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev"],
+    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev", "e_devsmall"],
                    help="v1 = LongBench; e_test / e_dev = fresh LongBench-E items (hmt2/longbench_e_manifest.json)")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--spec", default=None)
