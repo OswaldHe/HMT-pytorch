@@ -81,6 +81,7 @@
 |---|---|---|---|---|---|---|
 | q4b_base_ft | a1f60d9 | 99.9 [100,100] | 99.1 [98,100] | 99.0 [98,100] | 98.5 [98,99] | 0 |
 | q4b_hmt_v22 | 3ba71f7 | 99.1 [98,100] | 98.5 [97,100] | 97.1 [95,98] | 92.5 [89,95] | 0 |
+| q4b_swa6k_ft | d8d88fc | 99.0 [98,100] | 38.6 [33,45] | 7.5 [4,11] | 4.5 [2,7] | 0 |
 | q4b_swa8k_ft | 3ba71f7 | 99.1 [98,100] | 50.6 [44,57] | 10.6 [7,14] | 5.0 [2,8] | 0 |
 
 ### Paired differences (HMT - baseline, same test items, 95% bootstrap CI)
@@ -88,6 +89,7 @@
 | pair | 4K | 16K | 64K | 128K |
 |---|---|---|---|---|
 | q4b_hmt_v22 - q4b_base_ft | -0.8 [-1,-0] | -0.6 [-2,+1] | -1.9 [-4,-0] | -6.0 [-9,-3] |
+| q4b_hmt_v22 - q4b_swa6k_ft | +0.1 [-1,+1] | +59.9 [+54,+66] | +89.6 [+86,+93] | +88.0 [+84,+92] |
 | q4b_hmt_v22 - q4b_swa8k_ft | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
 
 ### backbone: gdn
@@ -114,7 +116,9 @@
 | q08_hmt_v22_lite | 25.38 | 22.62 | 22.94 | 59.35 | 4.75 | 31.59 | 28.97 |
 | q08_swa2k_ft | 16.08 | 15.03 | 19.49 | 50.52 | 1.75 | 35.45 | 23.61 |
 | q08_swa8k_ft | 21.49 | 19.83 | 22.82 | 59.35 | 3.75 | 35.70 | 28.09 |
+| q4b_base_ft | 45.41 | 45.99 | 28.75 | 69.78 | 57.00 | 64.05 | 50.74 |
 | q4b_hmt_v22 | 41.47 | 45.45 | 27.90 | 69.43 | 23.75 | 62.10 | 45.28 |
+| q4b_swa6k_ft | 37.67 | 43.01 | 26.52 | 67.47 | 28.50 | 65.55 | 44.51 |
 | q4b_swa8k_ft | 38.55 | 45.03 | 27.13 | 70.17 | 36.25 | 66.75 | 46.79 |
 
 Paired difference of the task average (same items, 95% bootstrap CI):
@@ -128,7 +132,22 @@ Paired difference of the task average (same items, 95% bootstrap CI):
 * q08_hmt_v22_lite - q08_base_ft_full: -0.13 [-0.94, +0.77]
 * q08_hmt_v22_lite - q08_swa2k_ft: +5.36 [+4.51, +6.19]
 * q08_hmt_v22_lite - q08_swa8k_ft: +0.88 [+0.10, +1.79]
+* q4b_hmt_v22 - q4b_base_ft: -5.47 [-6.41, -4.49]
+* q4b_hmt_v22 - q4b_swa6k_ft: +0.77 [-0.36, +1.87]
 * q4b_hmt_v22 - q4b_swa8k_ft: -1.51 [-2.59, -0.45]
+## LongBench-E fresh test split (12 tasks, 25 items per task per length bucket; items not in LongBench v1, screened against LongAlign)
+
+| model | single-doc QA | multi-doc QA | summarization | few-shot | synthetic | code | avg | 0-4k words | 4-8k words | 8-infk words |
+|---|---|---|---|---|---|---|---|---|---|---|
+| q08_hmt_v22_L2k | 19.12 | 27.25 | 23.62 | 53.63 | 6.67 | 30.52 | 29.68 | 28.56 | 29.63 | 29.77 |
+| q4b_hmt_v22 | 47.89 | 51.97 | 29.23 | 67.47 | 40.00 | 59.15 | 50.92 | 55.40 | 48.40 | 48.32 |
+| q4b_swa6k_ft | 48.86 | 49.02 | 27.44 | 63.44 | 50.67 | 65.00 | 51.95 | 56.37 | 51.88 | 47.29 |
+| q4b_swa8k_ft | 48.49 | 53.36 | 28.70 | 66.44 | 58.66 | 65.83 | 55.08 | 59.33 | 53.70 | 51.84 |
+
+Paired difference of the task average (same items, 95% bootstrap CI); overall, then per length bucket <4K / 4-8K / >=8K words:
+
+* q4b_hmt_v22 - q4b_swa6k_ft: -1.04 [-3.26, +1.07] | -0.97 [-4.27, +2.57] / -3.48 [-7.15, -0.07] / +1.03 [-4.10, +5.79]
+* q4b_hmt_v22 - q4b_swa8k_ft: -4.16 [-6.14, -2.09] | -3.93 [-6.95, -0.69] / -5.30 [-8.88, -1.75] / -3.52 [-8.97, +1.37]
 
 ## Inference efficiency, Qwen3.5-0.8B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 
@@ -146,8 +165,10 @@ Paired difference of the task average (same items, 95% bootstrap CI):
 
 | model | 8K s / state GB / peak GB | 16K s / state GB / peak GB | 32K s / state GB / peak GB | 64K s / state GB / peak GB | 128K s / state GB / peak GB |
 |---|---|---|---|---|---|
-| swa8k | 2.5 / 0.36 / 1.26 | 3.7 / 0.36 / 1.57 | 6.0 / 0.36 / 1.57 | 10.6 / 0.36 / 1.57 | 19.8 / 0.36 / 1.57 |
-| hmt_v22 | 3.5 / 0.24 / 0.69 | 4.9 / 0.25 / 0.80 | 7.8 / 0.27 / 1.86 | 13.7 / 0.28 / 2.13 | 25.2 / 0.28 / 2.30 |
+| swa8k | 2.7 / 0.32 / 1.26 | 3.7 / 0.32 / 1.57 | 6.0 / 0.32 / 1.57 | 10.7 / 0.32 / 1.57 | 20.0 / 0.32 / 1.57 |
+| swa6k | 2.6 / 0.25 / 0.96 | 3.7 / 0.25 / 1.19 | 6.1 / 0.25 / 1.19 | 10.6 / 0.25 / 1.19 | 19.8 / 0.25 / 1.19 |
+| hmt_v22 | 3.5 / 0.23 / 0.70 | 4.9 / 0.23 / 0.80 | 7.9 / 0.23 / 1.86 | 13.7 / 0.25 / 2.13 | 25.4 / 0.26 / 2.30 |
+| full_attention | 2.6 / 0.32 / 1.26 | 3.8 / 0.59 / 1.71 | 7.0 / 1.13 / 2.91 | 16.7 / 2.20 / 5.32 | 47.0 / 4.35 / 10.15 |
 
 ## Inference efficiency, GDN-1.3B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 

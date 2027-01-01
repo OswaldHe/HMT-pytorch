@@ -428,3 +428,14 @@ from 8K up. 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98
   local segment with fewer re-read chunks; re-reading the chunk *before* each seed too (new opt-in `episodic_prev`,
   default 0 = unchanged). SWA-6K/8K on the same items as references.
 - 4B RULER test (25/task), memory-matched SWA-6K: 99.0/38.6/7.5/4.5 at 4K/16K/64K/128K vs HMT v2.2 99.1/98.5/97.1/92.5.
+
+### 4B memory-matched results in (2027-01-01 15:40)
+- Measured 4B state at 128K (post-fix definition): SWA-6K 0.25 GB, HMT v2.2 0.26 GB, SWA-8K 0.32 GB, full 4.35 GB
+  -> SWA-6K is the state-matched 4B baseline (disclosure note in preregistered.json still applies: registered late).
+- RULER test (25/task): HMT v2.2 - SWA-6K = +0.1 / +59.9 / +89.6 / +88.0 at 4K/16K/64K/128K.
+- LongBench v1: HMT v2.2 45.28 vs SWA-6K 44.51, paired +0.77 [-0.36, +1.87] (tie); vs SWA-8K -1.51 [-2.59, -0.45].
+- LongBench-E e_test: HMT v2.2 - SWA-6K -1.04 [-3.26, +1.07] (tie); - SWA-8K -4.16 [-6.14, -2.09].
+- Dev sweep (dev_small, inference-only on the v2.2 checkpoint, same ~5.2K-token budget): v2.2 49.70, 3K/16 47.89,
+  4K/8 50.78, prev-neighbour 49.16; SWA-6K 48.43, SWA-8K 51.40. -> pre-registered v2.4 = 4K segment / 8 re-read
+  chunks, trained from scratch (job 1289940, c02, 4 GPUs: step-5 90 s/step, 26.5 GB/GPU).
+- Deadline from the user: first round complete by end of 2027-01-02. No further training cycle after v2.4.
