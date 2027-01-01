@@ -427,3 +427,4 @@ from 8K up. 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98
 - Sweep (inference-only variants of q4b_hmt_v22, LongBench-E dev_small, never e_test), same ~5.2K budget: 3K or 4K
   local segment with fewer re-read chunks; re-reading the chunk *before* each seed too (new opt-in `episodic_prev`,
   default 0 = unchanged). SWA-6K/8K on the same items as references.
+- 4B RULER test (25/task), memory-matched SWA-6K: 99.0/38.6/7.5/4.5 at 4K/16K/64K/128K vs HMT v2.2 99.1/98.5/97.1/92.5.
