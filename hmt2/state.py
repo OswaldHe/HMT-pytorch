@@ -101,10 +101,9 @@ _OWN_STATES = os.environ.get("HMT_NO_STATE_CLONE", "0") != "1"  # env switch onl
 
 
 def _own(x):
-    """Copy carried-state tensors out of the layer's activations. The conv states returned by fla's ShortConvolution
-    are slices (views) of the segment's full q/k/v projections, so holding them across segments (needed for BPTT)
-    pinned every segment's projections: ~16 GiB at 8-12K tokens for GKA (profile 2026-12-31). clone() is
-    differentiable and value-identical, so this changes memory only."""
+    """Own copies of the carried-state tensors (clone is differentiable and value-identical). Hypothesis was that
+    conv-state views pin each segment's q/k/v projections; the A/B test (tests/test_state_clone_equiv.py, 2026-12-31)
+    showed identical loss/grads AND identical peak memory, so views were not the cause. Kept as a harmless safeguard."""
     if torch.is_tensor(x):
         return x.clone()
     if isinstance(x, (tuple, list)):

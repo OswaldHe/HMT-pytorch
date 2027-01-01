@@ -330,3 +330,12 @@ Concerns and resolutions:
 
 HMT holds less persistent state than SWA-8K at every measured length (the baseline is memory-advantaged), at 1.3-1.4x latency
 and higher transient peak beyond 32K.
+
+### HMT training memory on fla SSMs: investigation (2026-12-31 20:00-22:30)
+- Profile (tests/profile_hmt_mem.py; GKA, one sample, 1 GPU): at 11.7K tokens fwd+bwd peak 29.4 GiB = 5.5 weights +
+  5.5 grads + ~18 GiB activations; at the peak ~16 GiB are the token mixer's internals (q/k/v projections, conv, l2norm,
+  chunk_gka solve) from every layer of every backbone call (n = 24 layers x 9 calls), while MLP internals are not held.
+- Hypothesis 1 (carried conv states are views pinning the projections): clone fix is value-identical (loss 4.933639 and
+  grad norms equal to 6 decimals, GKA and GDN) but peak unchanged (29.38 GiB) -> rejected; clone kept as a safeguard.
+- Hypothesis 2 (fla autograd functions keep tensors outside save_for_backward): chunk_gka / gated_delta_rule use
+  save_for_backward -> not the cause. Next: single-block retention microbenchmark (tests/test_block_retention.py).
