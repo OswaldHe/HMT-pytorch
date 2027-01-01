@@ -1,5 +1,45 @@
 # HMT v2 results (held-out splits)
 
+## Scope of the claims
+
+_Filled in when the last pre-registered results are in; see the tables below._
+
+## Disclosures
+
+- **Memory matching is on persistent inference state** (what is held between prefill and decoding), measured with
+  `bench_efficiency.py`, not on transient prefill peak: HMT's peak is about 2x SWA-6K's at 4B / 128K (2.30 vs 1.19 GB).
+  Under every paired RULER table, a state table gives HMT / baseline MB. A † marks cells where the baseline holds
+  >2% less state than HMT.
+  - 0.8B: HMT v2.2's wins over SWA-8K at 64K and 128K (136 and 185 MB vs 120 MB) are against an SWA with less
+    state. The only larger-state comparator there is SWA-16K (220 MB), which is a test-time window on the
+    full-attention checkpoint, not a trained SWA model. The pre-registered memory-capped v2.2-lite holds at most
+    SWA-8K's state up to 64K, and 6% more at 128K.
+  - 4B: SWA-6K (253 MB) is within 2% of HMT v2.2 (228-258 MB).
+- **SWA-6K (4B) was registered after the 4B LongBench v1 result** (HMT vs SWA-8K = -1.51) had been seen. The original
+  SWA-8K match rested on estimates that measurement later contradicted. Both SWA sizes are reported.
+- **Training:**
+  - Every HMT / baseline pair uses the same data, steps, batch, learning rates and seed (checkpoint `meta.json`).
+  - HMT additionally trains its new parameters (memory, recall and probe modules) at `hmt_lr` = 2e-4. That is
+    10x the backbone lr at 0.8B and on the SSMs (full fine-tuning at 2e-5), and 2x the LoRA lr at 4B.
+  - HMT's segment recurrence with backpropagation through time costs about 2-2.6x the training compute of a baseline.
+  - Only HMT gets evidence teacher forcing (p = 0.5, training only).
+  - The mixture's synthetic slice (the project's own templates, not the RULER generator or its Paul Graham
+    haystack) is NIAH-like, so RULER is closer to in-distribution for HMT's retrieval training. The baselines
+    see the same slice.
+- **SSMs:** GKA-1.3B is not a released checkpoint. It is converted from GDN-1.3B and primed
+  (`models/gka-1.3B-from-gdn-init`). Inference memory was measured for GDN only, not for KDA or GKA. The SSM claims
+  rest on RULER NIAH. Validation LM loss (PG19) ties with the SSM baselines.
+- **LongBench-E split:**
+  - Test and dev item IDs are disjoint, but a few documents are shared. In qasper, 10 test items share a paper
+    with dev, 7 of them with dev_small. 5 triviaqa test questions appear in dev_small. gov_report and
+    repobench-p share 1 document each.
+  - qasper has 56 test items instead of 75.
+  - The e_confirm split removes every such overlap by construction.
+- **Post-hoc variant:** `q4b_hmt_v24 (post-hoc)` (4K local segment, 8 re-read chunks, same 5,120-token attention
+  budget as v2.2) was designed after v2.2's per-task e_test losses had been seen, and selected on dev_small. Its
+  e_test, LongBench v1 and RULER numbers are a second look at those splits. Its acceptance test is e_confirm,
+  pre-registered before any v2.4 result. The pre-registered headline model stays `q4b_hmt_v22`.
+
 ![RULER scaling](ruler_scaling.png)
 
 ### backbone: gdn
@@ -14,7 +54,13 @@
 
 | pair | 4K | 8K | 16K | 32K | 64K | 128K |
 |---|---|---|---|---|---|---|
-| gdn_hmt_v22 - gdn_base_ft | -2.9 [-5,-1] | +2.8 [+0,+5] | +19.0 [+16,+23] | +28.7 [+26,+32] | +35.3 [+32,+38] | +35.6 [+32,+39] |
+| gdn_hmt_v22 - gdn_base_ft | -2.9 [-5,-1] † | +2.8 [+0,+5] † | +19.0 [+16,+23] † | +28.7 [+26,+32] † | +35.3 [+32,+38] † | +35.6 [+32,+39] † |
+
+Persistent inference state, HMT / baseline (MB; measured at the nearest benchmarked length >= L, the 4K column uses the 8K measurement). † in the table above = the baseline holds >2% less state than HMT at that length.
+
+| pair | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| gdn_hmt_v22 / gdn_base_ft | 155 / 52 | 155 / 52 | 157 / 52 | 161 / 52 | 170 / 52 | 187 / 52 |
 
 ### backbone: gka
 ## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
@@ -63,16 +109,30 @@
 |---|---|---|---|---|---|---|
 | q08_hmt_faithful_L2k - q08_base_ft_full | -48.9 [-53,-44] | -73.4 [-77,-70] | -86.9 [-90,-84] | -87.5 [-90,-85] | -90.2 [-92,-88] | -91.0 [-93,-89] |
 | q08_hmt_faithful_L2k - q08_base_ft_swa16k | -49.1 [-53,-44] | -73.2 [-77,-69] | -86.9 [-90,-84] | -42.2 [-47,-38] | -21.5 [-25,-18] | -8.4 [-11,-6] |
-| q08_hmt_faithful_L2k - q08_swa2k_ft | -8.1 [-12,-4] | -16.2 [-19,-13] | -19.9 [-22,-17] | -15.6 [-18,-13] | -12.9 [-14,-12] | -12.4 [-13,-12] |
+| q08_hmt_faithful_L2k - q08_swa2k_ft | -8.1 [-12,-4] | -16.2 [-19,-13] | -19.9 [-22,-17] † | -15.6 [-18,-13] † | -12.9 [-14,-12] † | -12.4 [-13,-12] † |
 | q08_hmt_faithful_L2k - q08_swa8k_ft | -45.1 [-50,-40] | -66.6 [-71,-62] | -34.7 [-39,-30] | -18.2 [-22,-15] | -8.1 [-11,-6] | -4.4 [-6,-3] |
 | q08_hmt_v22_L2k - q08_base_ft_full | -0.2 [-1,+1] | -4.9 [-7,-3] | -5.3 [-7,-3] | -7.2 [-10,-4] | -15.7 [-19,-13] | -12.4 [-15,-9] |
 | q08_hmt_v22_L2k - q08_base_ft_swa16k | -0.5 [-2,+1] | -4.7 [-7,-3] | -5.3 [-7,-3] | +38.0 [+33,+43] | +53.0 [+48,+58] | +70.2 [+67,+74] |
-| q08_hmt_v22_L2k - q08_swa2k_ft | +40.6 [+37,+44] | +52.3 [+49,+56] | +61.8 [+59,+65] | +64.7 [+61,+68] | +61.6 [+59,+65] | +66.2 [+64,+69] |
-| q08_hmt_v22_L2k - q08_swa8k_ft | +3.6 [+2,+6] | +2.0 [-1,+5] | +46.9 [+42,+52] | +62.0 [+57,+66] | +66.4 [+63,+70] | +74.2 [+71,+77] |
+| q08_hmt_v22_L2k - q08_swa2k_ft | +40.6 [+37,+44] † | +52.3 [+49,+56] † | +61.8 [+59,+65] † | +64.7 [+61,+68] † | +61.6 [+59,+65] † | +66.2 [+64,+69] † |
+| q08_hmt_v22_L2k - q08_swa8k_ft | +3.6 [+2,+6] | +2.0 [-1,+5] | +46.9 [+42,+52] | +62.0 [+57,+66] | +66.4 [+63,+70] † | +74.2 [+71,+77] † |
 | q08_hmt_v22_lite - q08_base_ft_full | -1.2 [-3,+0] | -14.2 [-17,-11] | -12.1 [-14,-10] | -17.2 [-20,-15] | -28.3 [-32,-25] | -17.9 [-21,-15] |
 | q08_hmt_v22_lite - q08_base_ft_swa16k | -1.4 [-3,-0] | -14.1 [-17,-11] | -12.1 [-14,-10] | +28.0 [+23,+33] | +40.4 [+36,+45] | +64.6 [+61,+68] |
-| q08_hmt_v22_lite - q08_swa2k_ft | +39.6 [+36,+43] | +42.9 [+39,+46] | +54.9 [+52,+58] | +54.7 [+52,+58] | +49.0 [+46,+52] | +60.7 [+58,+63] |
-| q08_hmt_v22_lite - q08_swa8k_ft | +2.6 [+0,+5] | -7.4 [-11,-4] | +40.1 [+35,+45] | +52.0 [+48,+56] | +53.8 [+50,+58] | +68.7 [+66,+72] |
+| q08_hmt_v22_lite - q08_swa2k_ft | +39.6 [+36,+43] † | +42.9 [+39,+46] † | +54.9 [+52,+58] † | +54.7 [+52,+58] † | +49.0 [+46,+52] † | +60.7 [+58,+63] † |
+| q08_hmt_v22_lite - q08_swa8k_ft | +2.6 [+0,+5] | -7.4 [-11,-4] | +40.1 [+35,+45] | +52.0 [+48,+56] | +53.8 [+50,+58] | +68.7 [+66,+72] † |
+
+Persistent inference state, HMT / baseline (MB; measured at the nearest benchmarked length >= L, the 4K column uses the 8K measurement). † in the table above = the baseline holds >2% less state than HMT at that length.
+
+| pair | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| q08_hmt_faithful_L2k / q08_base_ft_swa16k | 45 / 120 | 45 / 120 | 46 / 221 | 46 / 221 | 46 / 221 | 46 / 221 |
+| q08_hmt_faithful_L2k / q08_swa2k_ft | 45 / 45 | 45 / 45 | 46 / 45 | 46 / 45 | 46 / 45 | 46 / 45 |
+| q08_hmt_faithful_L2k / q08_swa8k_ft | 45 / 120 | 45 / 120 | 46 / 120 | 46 / 120 | 46 / 120 | 46 / 120 |
+| q08_hmt_v22_L2k / q08_base_ft_swa16k | 85 / 120 | 85 / 120 | 100 / 221 | 110 / 221 | 136 / 221 | 185 / 221 |
+| q08_hmt_v22_L2k / q08_swa2k_ft | 85 / 45 | 85 / 45 | 100 / 45 | 110 / 45 | 136 / 45 | 185 / 45 |
+| q08_hmt_v22_L2k / q08_swa8k_ft | 85 / 120 | 85 / 120 | 100 / 120 | 110 / 120 | 136 / 120 | 185 / 120 |
+| q08_hmt_v22_lite / q08_base_ft_swa16k | 80 / 120 | 80 / 120 | 84 / 221 | 89 / 221 | 104 / 221 | 127 / 221 |
+| q08_hmt_v22_lite / q08_swa2k_ft | 80 / 45 | 80 / 45 | 84 / 45 | 89 / 45 | 104 / 45 | 127 / 45 |
+| q08_hmt_v22_lite / q08_swa8k_ft | 80 / 120 | 80 / 120 | 84 / 120 | 89 / 120 | 104 / 120 | 127 / 120 |
 
 ### backbone: q4b
 ## RULER NIAH `test` split (25 samples/task, avg of 8 tasks, 95% CI)
@@ -92,6 +152,13 @@
 | q4b_hmt_v22 - q4b_swa6k_ft | +0.1 [-1,+1] | +59.9 [+54,+66] | +89.6 [+86,+93] | +88.0 [+84,+92] |
 | q4b_hmt_v22 - q4b_swa8k_ft | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
 
+Persistent inference state, HMT / baseline (MB; measured at the nearest benchmarked length >= L, the 4K column uses the 8K measurement). † in the table above = the baseline holds >2% less state than HMT at that length.
+
+| pair | 4K | 16K | 64K | 128K |
+|---|---|---|---|---|
+| q4b_hmt_v22 / q4b_swa6k_ft | 227 / 253 | 230 / 253 | 246 / 253 | 258 / 253 |
+| q4b_hmt_v22 / q4b_swa8k_ft | 227 / 320 | 230 / 320 | 246 / 320 | 258 / 320 |
+
 ### backbone: gdn
 ## RULER NIAH `test2` split (50 samples/task, avg of 8 tasks, 95% CI)
 
@@ -104,7 +171,13 @@
 
 | pair | 4K | 8K | 16K | 32K | 64K | 128K |
 |---|---|---|---|---|---|---|
-| gdn_hmt_v22 - gdn_base_ft | -2.8 [-5,-1] | +8.0 [+5,+11] | +19.7 [+16,+23] | +25.9 [+22,+29] | +35.2 [+32,+38] | +38.9 [+36,+42] |
+| gdn_hmt_v22 - gdn_base_ft | -2.8 [-5,-1] † | +8.0 [+5,+11] † | +19.7 [+16,+23] † | +25.9 [+22,+29] † | +35.2 [+32,+38] † | +38.9 [+36,+42] † |
+
+Persistent inference state, HMT / baseline (MB; measured at the nearest benchmarked length >= L, the 4K column uses the 8K measurement). † in the table above = the baseline holds >2% less state than HMT at that length.
+
+| pair | 4K | 8K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| gdn_hmt_v22 / gdn_base_ft | 155 / 52 | 155 / 52 | 157 / 52 | 161 / 52 | 170 / 52 | 187 / 52 |
 
 ## LongBench (English, 16 tasks; contaminated items excluded)
 
@@ -135,7 +208,7 @@ Paired difference of the task average (same items, 95% bootstrap CI):
 * q4b_hmt_v22 - q4b_base_ft: -5.47 [-6.41, -4.49]
 * q4b_hmt_v22 - q4b_swa6k_ft: +0.77 [-0.36, +1.87]
 * q4b_hmt_v22 - q4b_swa8k_ft: -1.51 [-2.59, -0.45]
-## LongBench-E fresh test split (12 tasks, 25 items per task per length bucket; items not in LongBench v1, screened against LongAlign)
+## LongBench-E fresh test split e_test (12 tasks, 881 items: 25 per task per length bucket, except qasper with 56 items, 6 of them >=8K; items not in LongBench v1, screened against LongAlign)
 
 | model | single-doc QA | multi-doc QA | summarization | few-shot | synthetic | code | avg | 0-4k words | 4-8k words | 8-infk words |
 |---|---|---|---|---|---|---|---|---|---|---|

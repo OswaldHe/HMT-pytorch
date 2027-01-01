@@ -63,6 +63,38 @@ def backbone_of(name):
     return name.split("_")[0]  # q08 / gdn / kda / gka
 
 
+# run -> (efficiency file, arm) for the persistent-state comparison printed under each paired table
+STATE_ARM = {"q08_hmt_v22_L2k": ("qwen08", "hmt_v22"), "q08_hmt_v22_lite": ("qwen08", "hmt_v22_lite"),
+             "q08_hmt_faithful_L2k": ("qwen08", "hmt_faithful"), "q08_swa8k_ft": ("qwen08", "swa8k"),
+             "q08_swa2k_ft": ("qwen08", "swa2k"), "q08_base_ft_swa16k": ("qwen08", "swa16k"),
+             "q08_base_ft_full": ("qwen08", "full_attention"), "q4b_hmt_v22": ("q4b", "hmt_v22"),
+             "q4b_hmt_v24": ("q4b", "hmt_v24"), "q4b_swa6k_ft": ("q4b", "swa6k"), "q4b_swa8k_ft": ("q4b", "swa8k"),
+             "q4b_base_ft": ("q4b", "full_attention"), "gdn_hmt_v22": ("gdn", "gdn_hmt_v22"), "gdn_base_ft": ("gdn", "gdn")}
+POSTHOC = {"q4b_hmt_v24"}  # post-hoc, design informed by e_test (see preregistered.json _note_q4b_hmt_v24*)
+
+
+def state_mb(run, L):
+    """persistent inference state (MB) of run at length L (nearest measured length >= L), or None"""
+    if run not in STATE_ARM:
+        return None
+    tag, arm = STATE_ARM[run]
+    f = os.path.join(RES, "efficiency", f"{tag}.json")
+    if not os.path.exists(f):
+        return None
+    rows = json.load(open(f)).get(arm)
+    if not rows:
+        return None
+    rows = sorted((r for r in rows if "state_gb" in r and not r.get("oom")), key=lambda r: r["L"])
+    for r in rows:
+        if r["L"] >= L:
+            return 1000 * r["state_gb"]
+    return None
+
+
+def disp(name):
+    return name + (" (post-hoc)" if name in POSTHOC else "")
+
+
 def ruler_section(R, split, md):
     if R:
         lengths = sorted(set.intersection(*[set(v["per"]) for v in R.values()]))
@@ -78,7 +110,7 @@ def ruler_section(R, split, md):
                 sc = v["scores"][str(L)]
                 assert sc["n"] == 8 * nper, (name, L, sc["n"])
                 cells.append(f"{sc['avg']:.1f} [{sc['ci95'][0]:.0f},{sc['ci95'][1]:.0f}]")
-            md.append(f"| {name} | {v['meta'].get('git', '?')[:7]}{'*' if v['meta'].get('dirty') else ''} | "
+            md.append(f"| {disp(name)} | {v['meta'].get('git', '?')[:7]}{'*' if v['meta'].get('dirty') else ''} | "
                       + " | ".join(cells) + f" | {v['oom']} |")
         md.append("")
         hmts = [n for n in R if "hmt" in n]
@@ -90,19 +122,45 @@ def ruler_section(R, split, md):
                 for b in bases:
                     if backbone_of(h) != backbone_of(b):  # only same-backbone (same tokenizer, same items) pairs
                         continue
-                    cells = [("%+.1f [%+.0f,%+.0f]" % paired_ci(R[h]["per"][L], R[b]["per"][L])) for L in lengths]
-                    md.append(f"| {h} - {b} | " + " | ".join(cells) + " |")
+                    cells = []
+                    for L in lengths:
+                        c = "%+.1f [%+.0f,%+.0f]" % paired_ci(R[h]["per"][L], R[b]["per"][L])
+                        sh, sb = state_mb(h, L), state_mb(b, L)
+                        if sh and sb and sb < 0.98 * sh:
+                            c += " †"
+                        cells.append(c)
+                    md.append(f"| {disp(h)} - {b} | " + " | ".join(cells) + " |")
             md.append("")
+            srows = []
+            for h in hmts:
+                for b in bases:
+                    if backbone_of(h) != backbone_of(b):
+                        continue
+                    if STATE_ARM.get(b, ("", ""))[1] == "full_attention":
+                        continue  # full attention's state is in the efficiency tables
+                    cs = [(state_mb(h, L), state_mb(b, L)) for L in lengths]
+                    if any(a and c for a, c in cs):
+                        srows.append(f"| {disp(h)} / {b} | " + " | ".join(
+                            f"{a:.0f} / {c:.0f}" if a and c else "n/a" for a, c in cs) + " |")
+            if srows:
+                md += ["Persistent inference state, HMT / baseline (MB; measured at the nearest benchmarked length >= L, "
+                       "the 4K column uses the 8K measurement). † in the table above = the baseline holds >2% less "
+                       "state than HMT at that length.", "",
+                       "| pair | " + " | ".join(f"{L // 1024}K" for L in lengths) + " |",
+                       "|---|" + "---|" * len(lengths)] + srows + [""]
 
 
 # one fixed colour per role in every panel (validated categorical slots 1-3)
 ROLE = {"hmt": ("#257de0", "-"), "base": ("#f47230", "--"), "ref": ("#00b894", ":")}
 PANELS = [  # (backbone, title, [(run, label, role)])
-    # 0.8B: the pre-registered memory-matched pair is v2.2-lite vs SWA-8K (measured state 134 vs 137 MB at 128K);
-    # v2.2 itself (192 MB at 128K) sits between SWA-8K and SWA-16K and is compared with both in the tables.
-    ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", "hmt"), ("q08_swa8k_ft", "SWA-8K (state-matched)", "base"),
+    # 0.8B: pre-registered memory-capped pair v2.2-lite vs SWA-8K. Measured state (post-fix definition): lite
+    # 80-104 MB up to 64K, 127 MB at 128K vs SWA-8K 120 MB flat -> lite holds <= SWA-8K state up to 64K, +6% at 128K.
+    ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", "hmt"),
+                             ("q08_swa8k_ft", "SWA-8K (state >= lite to 64K; lite +6% at 128K)", "base"),
                              ("q08_base_ft_full", "full attention (reference)", "ref")]),
-    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"), ("q4b_swa8k_ft", "SWA-8K (more state than HMT)", "base"),
+    # 4B: SWA-6K 253 MB flat vs HMT v2.2 228-258 MB (+1.7% at 128K).
+    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"),
+                                           ("q4b_swa6k_ft", "SWA-6K (state-matched, within 2%)", "base"),
                                            ("q4b_base_ft", "full attention (reference)", "ref")]),
     ("gdn", "Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT v2.2", "hmt"), ("gdn_base_ft", "GDN", "base")]),
     ("kda", "Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT v2.2", "hmt"), ("kda_base_ft", "KDA", "base")]),
@@ -145,6 +203,9 @@ def plot_scaling(R, path):
 
 def main():
     md = ["# HMT v2 results (held-out splits)", ""]
+    hdr = os.path.join(os.path.dirname(os.path.abspath(__file__)), "report_header.md")
+    if os.path.exists(hdr):
+        md += [open(hdr).read().rstrip(), ""]
     for split in ["test", "test2"]:
         R = load_ruler_test(split)
         if R and split == "test":
@@ -197,8 +258,13 @@ def main():
         return f"{pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]"
 
     for sub, v1, title in [("longbench", True, "LongBench (English, 16 tasks; contaminated items excluded)"),
-                           ("longbench_e", False, "LongBench-E fresh test split (12 tasks, 25 items per task per length "
-                                                  "bucket; items not in LongBench v1, screened against LongAlign)")]:
+                           ("longbench_e", False, "LongBench-E fresh test split e_test (12 tasks, 881 items: 25 per "
+                                                  "task per length bucket, except qasper with 56 items, 6 of them >=8K; "
+                                                  "items not in LongBench v1, screened against LongAlign)"),
+                           ("longbench_e_confirm", False, "LongBench-E confirmation split e_confirm (10 tasks x 3 buckets "
+                                                          "x 20 = 600 fresh dev-pool items sharing no item, document or "
+                                                          "question with dev_small / e_test; pre-registered for the "
+                                                          "post-hoc v2.4 before any v2.4 result)")]:
         lb = {}
         for f in sorted(glob.glob(os.path.join(RES, sub, "*", "scores.json"))):
             name = os.path.basename(os.path.dirname(f))
@@ -211,7 +277,7 @@ def main():
                "| model | " + " | ".join(LB_CATS) + " | avg |" + "".join(f" {b} words |" for b in bk),
                "|---|" + "---|" * (len(LB_CATS) + 1 + len(bk))]
         for name, v in lb.items():
-            md.append(f"| {name} | " + " | ".join(f"{v['categories'].get(c, float('nan')):.2f}" for c in LB_CATS)
+            md.append(f"| {disp(name)} | " + " | ".join(f"{v['categories'].get(c, float('nan')):.2f}" for c in LB_CATS)
                       + f" | {v['avg']:.2f} |" + "".join(f" {v.get('buckets', {}).get(b, float('nan')):.2f} |" for b in bk))
         items = {n: lb_item_scores(os.path.join(RES, sub, n), v1) for n in lb}
         hm = [n for n in lb if "hmt" in n]
@@ -223,9 +289,16 @@ def main():
                 for b in bs:
                     if backbone_of(h) != backbone_of(b):
                         continue
-                    line = f"* {h} - {b}: {paired(items[h], items[b])}"
+                    line = f"* {disp(h)} - {b}: {paired(items[h], items[b])}"
                     if not v1:
                         line += " | " + " / ".join(paired(items[h], items[b], lo, hi)
+                                                  for lo, hi in [(0, 4000), (4000, 8000), (8000, 10 ** 9)])
+                    md.append(line)
+            for h in [n for n in hm if n in POSTHOC]:  # post-hoc variant vs the pre-registered HMT of its backbone
+                for h2 in [n for n in hm if n not in POSTHOC and backbone_of(n) == backbone_of(h)]:
+                    line = f"* {disp(h)} - {h2}: {paired(items[h], items[h2])}"
+                    if not v1:
+                        line += " | " + " / ".join(paired(items[h], items[h2], lo, hi)
                                                   for lo, hi in [(0, 4000), (4000, 8000), (8000, 10 ** 9)])
                     md.append(line)
     for tag, title in [("qwen08", "Qwen3.5-0.8B"), ("q4b", "Qwen3.5-4B"), ("gdn", "GDN-1.3B")]:

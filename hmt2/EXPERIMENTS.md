@@ -414,7 +414,7 @@ distribution (v2.3 trains with it; its test2 result is pending).
 ### GKA + HMT v2.2 (pre-registered; trained 2027-01-01 00:52-06:50 after the memory fix, 2 GPUs, ZeRO-1)
 RULER test split (50/task): GKA 32.9/26.9/20.1/12.1/10.3/3.7 -> GKA+HMT 34.0/30.9/28.6/21.1/27.8/26.3 (4K..128K);
 paired +1.1 [-1,+3] / +4.0 / +8.6 / +9.1 / +17.4 / +22.6 (all CIs above 0 from 8K). HMT beats the SSM on all three SSMs
-from 8K up. 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98.5 at 4K/16K/64K/128K, no OOM.
+from 16K up; at 8K the gain is significant for KDA and GKA and marginal for GDN (+2.8 [+0.3,+5.4]; test2 +8.0). 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98.5 at 4K/16K/64K/128K, no OOM.
 - C4 closed: write-once A/B on the Qwen3.5 path through train.py's batched entry point (q08_hmt_v22_L2k, 2 samples x 5
   segments): old-vs-write-once gradient difference 5.4e-8 relative = the same-config run-to-run floor (4.5e-8, the Qwen
   GDN kernels are not bit-deterministic); identical loss and peak (8.45 GiB).
@@ -439,3 +439,21 @@ from 8K up. 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98
   4K/8 50.78, prev-neighbour 49.16; SWA-6K 48.43, SWA-8K 51.40. -> pre-registered v2.4 = 4K segment / 8 re-read
   chunks, trained from scratch (job 1289940, c02, 4 GPUs: step-5 90 s/step, 26.5 GB/GPU).
 - Deadline from the user: first round complete by end of 2027-01-02. No further training cycle after v2.4.
+
+### Review #6 (subagent, 2027-01-01 ~15:50) and responses
+Verdict: no reward hacking, leakage or lexical retrieval; budget-matched training. Findings and responses:
+1. MAJOR, 4 pre-registered LongBench-E evals were on user-hold while v2.4 trained: released; they now run before
+   v2.4's evals (v2.4 evals nice 3000). All 8 pre-registered models will be reported.
+2. MAJOR, v2.4 on e_test is a test-informed second look: new fresh split e_confirm (hmt2/longbench_e_confirm.py, 600
+   items, 10 tasks; no item/document/question shared with dev_small or e_test; qasper/triviaqa dropped for lack of
+   clean items), pre-registered (_note_q4b_hmt_v24_confirm) before any v2.4 result: v2.4, v2.2, SWA-6K, SWA-8K each
+   evaluated once; v2.4 labelled "(post-hoc)" in every table; headline stays v2.2; v2.4 state measured.
+3. MAJOR, stale memory-match labels: report.py prints a persistent-state table (HMT / baseline MB) under every paired
+   RULER table and marks cells where the baseline holds >2% less state (†); figure labels corrected (0.8B SWA-8K:
+   state >= lite to 64K, lite +6% at 128K; 4B panel now uses SWA-6K); prereg corrections note added.
+4. MAJOR, disclosures only in EXPERIMENTS/prereg: now at the top of RESULTS (hmt2/report_header.md).
+5. MAJOR, headline scope: RESULTS gets a "Scope of the claims" section (written once the last results are in).
+6. MINOR, GDN 8K marginal: wording fixed above.
+7. MINOR, LongBench-E doc overlap / qasper count: disclosed; table title corrected; e_confirm removes overlaps.
+8. MINOR, --dev bypass: eval_longbench refuses --dev on v1 / e_test / e_confirm.
+9. MINOR, CI mismatch in the v2.4 note: corrected in _note_corrections_20270101.
