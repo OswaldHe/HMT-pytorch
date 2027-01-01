@@ -394,3 +394,16 @@ and higher transient peak beyond 32K.
   is kept before measuring, for every arm (state = KV / recurrent caches, carried states, probe keys). All efficiency
   tables (0.8B, GDN, 4B incl. SWA-6K and 4B full attention) are re-measured with this definition; the old files are
   kept as results/efficiency/*_statedef1.json.
+
+### GDN+HMT 4K deficit: dev-split ablation (2027-01-01 07:20; RULER dev seed 42, 25/task, inference-only variants)
+| variant of gdn_hmt_v22 | 4K | 8K |
+|---|---|---|
+| GDN baseline (gdn_base_ft) | 58.1 | 48.1 |
+| HMT v2.2 as trained | 56.5 | 54.4 |
+| re-read placed before the query (untrained placement) | 26.2 | 41.9 |
+| one 4K segment (= the HMT-trained backbone reading 4K directly; no memory / recall / re-read at 4K) | 56.2 | 46.4 |
+(`episodic_topk=0` could not be evaluated: it drops the re-read parameters and the checkpoint refuses to load.)
+Reading: the 4K gap is not caused by segmentation, memory tokens or the re-read -- the HMT-trained backbone itself reads
+a 4K span ~2 points worse than the baseline, which is fine-tuned on continuous 16K text while HMT training only shows
+the backbone <=2K segments with inserted memory/re-read tokens. An untrained change of re-read placement is far out of
+distribution (v2.3 trains with it; its test2 result is pending).
