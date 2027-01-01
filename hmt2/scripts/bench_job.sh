@@ -6,6 +6,9 @@
 #SBATCH -p batch
 #SBATCH -o /home/oswaldhe/hmt_work/logs/slurm/%x-%j.out
 source /home/oswaldhe/HMT-pytorch/hmt2/env.sh; cd $HMT_ROOT
+# state definition v2 (review #5): last-chunk hidden states excluded for every arm; keep the old file for the record
+EF=$HMT_WORK/results/efficiency/qwen08.json
+[ -f $EF ] && [ ! -f ${EF%.json}_statedef1.json ] && mv $EF ${EF%.json}_statedef1.json
 C=$HMT_WORK/ckpt
 python -m hmt2.bench_efficiency ${SPECS_ONLY:+} --out $HMT_WORK/results/efficiency/qwen08.json --lengths 8192 16384 32768 65536 131072 262144 \
   --spec "full_attention={\"ckpt\": \"$C/q08_base_ft\", \"mode\": \"base\"}" \

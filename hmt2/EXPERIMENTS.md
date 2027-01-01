@@ -389,3 +389,8 @@ and higher transient peak beyond 32K.
   to run unless every shard logged "finished". The 7 not-yet-started jobs queued with the old script copy were
   cancelled before running and resubmitted (same arguments, dependencies and priorities; gdn_hmt23 no longer pinned
   to c02 since it now fits in ~30 GiB).
+- C2 follow-up: `state_gb` in bench_efficiency included the hidden states of the last prefill chunk / final segment
+  (transient activations: up to ~11K tokens for HMT's final segment, min(8192, W) for SWA). Now only the last position
+  is kept before measuring, for every arm (state = KV / recurrent caches, carried states, probe keys). All efficiency
+  tables (0.8B, GDN, 4B incl. SWA-6K and 4B full attention) are re-measured with this definition; the old files are
+  kept as results/efficiency/*_statedef1.json.

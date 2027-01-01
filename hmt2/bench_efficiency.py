@@ -46,7 +46,8 @@ def _free(m):
 
 def run_one(m, L, new_tokens, reps, chunk=8192):
     """Returns latency (prefill+decode), peak extra memory, and persistent state right before decoding
-    (KV / recurrent caches, carried states, probe keys, final-segment KV) -- all over the weights-only baseline."""
+    (KV / recurrent caches, carried states, probe keys, final-segment KV; hidden states of the last chunk excluded,
+    since 2027-01-01 / review #5) -- all over the weights-only baseline."""
     ids = torch.randint(1000, 20000, (1, L), device="cuda")
     res = []
     for r in range(reps + 1):
@@ -71,6 +72,9 @@ def run_one(m, L, new_tokens, reps, chunk=8192):
                     h, pkv = m.bb.hidden(input_ids=ids[:, a:a + step], past_key_values=pkv, use_cache=True)
                     if W:
                         _trim_swa(pkv, W)
+            # state = what decoding needs (KV / recurrent caches, carried states, probe keys); the last chunk's or
+            # final segment's hidden states are transient activations -> keep only the last position, for every arm
+            h = h[:, -1:].clone()
             torch.cuda.synchronize()
             state = (torch.cuda.memory_allocated() - base_mem) / 1e9
             _decode(m.bb, h, pkv, new_tokens, W)
