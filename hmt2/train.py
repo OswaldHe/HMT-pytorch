@@ -201,6 +201,10 @@ def main():
     rank, world, local = setup()
     device = torch.device("cuda", local)
     torch.manual_seed(args.seed)
+    random.seed(args.seed * 1000 + rank)  # python RNG (episodic teacher forcing) -- reproducible runs
+    import subprocess
+    args.git_launch = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
+                                     capture_output=True, text=True).stdout.strip()  # provenance at launch, not at save
     cfg = HMTConfig(**{f.name: getattr(args, f"hmt__{f.name}") for f in fields(HMTConfig)})
     if args.mode == "hmt" and cfg.episodic_topk > 0 and cfg.min_first_seg < cfg.episodic_chunk:
         cfg.min_first_seg = cfg.episodic_chunk
@@ -386,6 +390,7 @@ def save(model, args, cfg, ckpt_dir, step):
     sha = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     json.dump({"backbone": args.backbone, "mode": args.mode, "step": step, "swa_window": args.swa_window, "git": sha,
+               "git_launch": getattr(args, "git_launch", None),
                "hmt": cfg.to_dict() if args.mode == "hmt" else None, "args": vars(args)},
               open(os.path.join(ckpt_dir, "meta.json"), "w"), indent=1)
     print(f"saved {ckpt_dir} @ step {step}", flush=True)

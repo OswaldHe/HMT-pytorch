@@ -248,7 +248,7 @@ thinking default differs, unused by raw RULER prompts), so `data/ruler_test/Qwen
 | model | 4K | 16K | 64K | 128K |
 |---|---|---|---|---|
 | 4B + HMT v2.2 (LoRA) | 99.1 | 98.5 | 97.1 | 92.5 |
-| 4B SWA-8K (LoRA, memory-matched) | 99.1 | 50.6 | 10.6 | 5.0 |
+| 4B SWA-8K (LoRA; memory match estimated, measurement queued) | 99.1 | 50.6 | 10.6 | 5.0 |
 | paired diff [95% CI] | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
 
 - Evidence recall_hit 42% (4K, where the segment itself holds most of the context) -> 90/98/98% at 16K/64K/128K.
@@ -270,12 +270,13 @@ resubmitted with the same two flags on 4 GPUs (its first attempt OOMed the same 
 | | 8K | 16K | 32K | 64K | 128K | 256K |
 |---|---|---|---|---|---|---|
 | GDN state MB | 85 | 85 | 85 | 85 | 85 | 85 |
-| GDN+HMT v2.2 state MB | -- | 177 | 182 | 191 | 207 | 242 |
+| GDN+HMT v2.2 state MB | 174 | 177 | 182 | 191 | 207 | 242 |
 | GDN latency s | 1.9 | 2.1 | 2.6 | 3.7 | 6.0 | 10.3 |
-| GDN+HMT v2.2 latency s | -- | 2.8 | 3.9 | 5.9 | 10.1 | 18.2 |
+| GDN+HMT v2.2 latency s | 2.3 | 2.8 | 3.9 | 5.9 | 10.1 | 18.2 |
 
 HMT is not free on an SSM: ~+90 MB fixed (memory-token states, final-segment cache) plus ~0.27 KB/token of int8 probe keys
-(one head), and ~1.7x latency (probe pass, summary passes, episodic re-read). Peak extra memory 1.6-1.9 GB vs 0.63 GB.
+(one head), and 1.2x (8K) to 1.8x (256K) latency (probe pass, summary passes, episodic re-read). Peak extra memory
+0.5 GB (8-16K) to 1.3-1.9 GB (32-256K) vs 0.6 GB. Inference cost was measured for GDN only (not KDA / GKA).
 In exchange: +19 to +36 RULER points at 16K-128K (GDN), +15 to +27 (KDA). The SSM baseline's state is constant, so this is a
 real trade-off, reported as such (the user's criterion for SSMs is accuracy vs the SSM itself).
 
@@ -289,3 +290,30 @@ Mitigation: `scripts/wait_gpus.py` pre-flight in every training job (abort, neve
 memory); HMT trainings that need ~50 GiB/GPU (GKA, GDN v2.3) are pinned to c02 (not yet affected); lighter jobs (4B LoRA
 ~24 GB, evals) run on the partially leaked GPUs. GKA-HMT (2 GPUs + ZeRO-1) needs > 48 GiB/GPU: attempt on c00 gpu0/1
 (50.5 GiB free) OOMed at step 6 with 48.2 GiB allocated.
+
+
+## Review #4 (independent subagent, 2026-12-31 18:50) -- new results since review #3
+No leakage, no string-matching retrieval, budgets identical within every pair (verified from args.json / logs), probe heads
+chosen on training data only, 4B tokenizer identity verified, test2 manifest hashes match and no v2.3 result exists.
+Blockers and resolutions:
+1. Scaling figure mislabelled v2.2 (192 MB at 128K) as memory-matched to SWA-8K (137 MB) at 0.8B, and omitted the
+   pre-registered memory-matched v2.2-lite (134 MB), which loses to SWA-8K at 8K (-7.4 [-11,-4]).
+   -> Fixed: the 0.8B panel now plots v2.2-lite vs SWA-8K (state-matched) + full attention; tables unchanged (complete).
+2. 4B "memory-matched" was arithmetic (~318 vs ~320 MB), not measured. -> Label removed until `bench_q4b` (queued) measures
+   both arms; the accuracy gap does not depend on it.
+Concerns and resolutions:
+- LoRA merge into bf16 (PEFT adds the fp32 delta into bf16 weights): 16-28% of adapted entries unchanged (delta < half a
+  bf16 ulp); symmetric across arms (SWA 0.277/0.191/0.283 vs HMT 0.264/0.179/0.265 unchanged fraction). Disclosed; the
+  running full-attention arm uses the same merge so all three 4B arms are treated identically. Adapters were not saved
+  separately, so an fp32 re-merge is not possible for the finished arms.
+- Trainable parameters: 4B HMT 44.9M (30.5M LoRA + 14.4M HMT, fp32, lr 2e-4) vs SWA/full 30.5M LoRA (lr 1e-4); HMT also
+  used ~2x GPU-hours (17.5 h vs 8.9 h). Inherent to the method, pre-registered; an 8K window cannot reach 128K evidence
+  with any number of extra parameters.
+- GKA entry of 16:45 said "4 GPUs + ZeRO-1"; the current job (1289121) is 2 GPUs + ZeRO-1 on c02 (see 18:00 entry).
+  Failed-attempt metrics moved to logs/_failed_attempts_gka_hmt_v22_20261231 (and gdn_hmt_v23) so the real run's
+  metrics.jsonl starts clean.
+- Provenance: meta.json `git` is taken at save time; train.py now also records `git_launch` (from this commit on).
+  No training code changed between the 4B launches (6a222ff) and their saves (3ba71f7).
+- Full-attention 4B reference runs on c01 (partially leaked VRAM): its RULER OOM column must be 0, else re-run.
+- Python `random` was unseeded (episodic teacher forcing) -> seeded per rank from this commit on (reproducibility only).
+- GDN cost table: 8K values filled in; latency/peak ranges stated per length (see above).

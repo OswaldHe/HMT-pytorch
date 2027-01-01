@@ -98,9 +98,11 @@ def ruler_section(R, split, md):
 # one fixed colour per role in every panel (validated categorical slots 1-3)
 ROLE = {"hmt": ("#257de0", "-"), "base": ("#f47230", "--"), "ref": ("#00b894", ":")}
 PANELS = [  # (backbone, title, [(run, label, role)])
-    ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_L2k", "HMT v2.2", "hmt"), ("q08_swa8k_ft", "SWA-8K (memory-matched)", "base"),
+    # 0.8B: the pre-registered memory-matched pair is v2.2-lite vs SWA-8K (measured state 134 vs 137 MB at 128K);
+    # v2.2 itself (192 MB at 128K) sits between SWA-8K and SWA-16K and is compared with both in the tables.
+    ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", "hmt"), ("q08_swa8k_ft", "SWA-8K (state-matched)", "base"),
                              ("q08_base_ft_full", "full attention (reference)", "ref")]),
-    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"), ("q4b_swa8k_ft", "SWA-8K (memory-matched)", "base"),
+    ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"), ("q4b_swa8k_ft", "SWA-8K", "base"),
                                            ("q4b_base_ft", "full attention (reference)", "ref")]),
     ("gdn", "Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT v2.2", "hmt"), ("gdn_base_ft", "GDN", "base")]),
     ("kda", "Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT v2.2", "hmt"), ("kda_base_ft", "KDA", "base")]),
@@ -208,7 +210,7 @@ def main():
                     bo = sorted(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in diff.values()) / len(diff)
                                 for _ in range(1000))
                     md.append(f"* {h} - {b}: {pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]")
-    for tag, title in [("qwen08", "Qwen3.5-0.8B"), ("gdn", "GDN-1.3B")]:
+    for tag, title in [("qwen08", "Qwen3.5-0.8B"), ("q4b", "Qwen3.5-4B"), ("gdn", "GDN-1.3B")]:
         eff = os.path.join(RES, "efficiency", f"{tag}.json")
         if not os.path.exists(eff):
             continue
