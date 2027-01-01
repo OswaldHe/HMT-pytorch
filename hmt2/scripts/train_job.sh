@@ -10,6 +10,7 @@ source /home/oswaldhe/HMT-pytorch/hmt2/env.sh
 cd $HMT_ROOT
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 NG=${NGPU:-4}
+python hmt2/scripts/wait_gpus.py ${WAIT_GPUS_S:-900} || exit 1
 PORT=$((29500 + RANDOM % 1000))
 echo "host $(hostname) args $@"
 torchrun --nproc_per_node $NG --master_port $PORT -m hmt2.train "$@"

@@ -278,3 +278,14 @@ HMT is not free on an SSM: ~+90 MB fixed (memory-token states, final-segment cac
 (one head), and ~1.7x latency (probe pass, summary passes, episodic re-read). Peak extra memory 1.6-1.9 GB vs 0.63 GB.
 In exchange: +19 to +36 RULER points at 16K-128K (GDN), +15 to +27 (KDA). The SSM baseline's state is constant, so this is a
 real trade-off, reported as such (the user's criterion for SSMs is accuracy vs the SSM itself).
+
+### Cluster issue: leaked VRAM on c00 / c01 MI210s (2026-12-31 18:00)
+With no process attached (checked host-wide and via rocm-smi/KFD inside jobs), free memory is
+c00: 50.5 / 50.5 / 34.7 / 34.7 GiB and c01: 28.7 / 28.7 / 36.9 / 36.9 GiB of 64 GiB. The pattern fits GPU processes that
+were killed (scancel; torchrun tearing down ranks after an OOM) leaving their VRAM allocated in the driver: c01 gpu0/1 went
+from clean to 35 GiB used right after a cancelled eval, gpu2/3 after the OOM-killed GKA ranks; normal exits left nothing.
+This, not the model, explains the "17-31 GB used outside PyTorch" in the kda/gka/gdn-v2.3 OOMs. It needs an admin GPU reset.
+Mitigation: `scripts/wait_gpus.py` pre-flight in every training job (abort, never start, on GPUs without the required free
+memory); HMT trainings that need ~50 GiB/GPU (GKA, GDN v2.3) are pinned to c02 (not yet affected); lighter jobs (4B LoRA
+~24 GB, evals) run on the partially leaked GPUs. GKA-HMT (2 GPUs + ZeRO-1) needs > 48 GiB/GPU: attempt on c00 gpu0/1
+(50.5 GiB free) OOMed at step 6 with 48.2 GiB allocated.
