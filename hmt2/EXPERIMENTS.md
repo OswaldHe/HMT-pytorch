@@ -339,3 +339,22 @@ and higher transient peak beyond 32K.
   grad norms equal to 6 decimals, GKA and GDN) but peak unchanged (29.38 GiB) -> rejected; clone kept as a safeguard.
 - Hypothesis 2 (fla autograd functions keep tensors outside save_for_backward): chunk_gka / gated_delta_rule use
   save_for_backward -> not the cause. Next: single-block retention microbenchmark (tests/test_block_retention.py).
+- Single-block retention microbenchmark (tests/test_block_retention.py): a checkpointed fla block with the carried-state
+  kwargs retains nothing after forward -> the extra memory is created in *backward*. Profiler update (peak phase +
+  origin): the peak is in backward and 15.9 of 23.7 GiB live there was allocated by checkpoint recomputation.
+- **Root cause (2027-01-01):** a checkpoint recompute re-runs each token mixer with the *same* `hmt_state_out` dict and
+  overwrote the layer's entry with the recomputed state -- a tensor carrying the recompute's whole autograd graph (q/k/v,
+  conv, l2norm, chunk-kernel saved tensors), never back-propagated. Those graphs lived until the segment's dict died
+  (the last segment's until the next sample, held by the StateCarrier). Fix: `_put_state` writes each layer's state once,
+  in the real forward. A/B (tests/test_state_write_once.py, one process, same sample/weights/RNG):
+  | backbone, tokens | old peak | write-once peak | loss / gradients |
+  |---|---|---|---|
+  | GKA 11.7K | 29.38 GiB | 13.26 GiB | identical; grad difference exactly 0 |
+  | GKA 16.0K | 30.99 GiB | 14.63 GiB (repeat run 14.63: no carry-over) | identical |
+  | GDN 11.7K | 24.78 GiB | 13.17 GiB | identical; grad difference exactly 0 |
+  Bit-identical math, so every earlier HMT run (Qwen 0.8B/4B, GDN, KDA) is unaffected in value -- they just used ~2x
+  the activation memory needed. Evaluation is unaffected (no recompute without grad; one dict per backbone call).
+- Tried first and discarded: a nested reentrant checkpoint around the token mixer. It lowered the old peak (29.4 -> 22.8
+  GiB) but costs more than write-once (GDN 23.5 vs 15.1 GiB), needs DDP replaced by a manual all-reduce, and changes
+  gradients by 0.59% (bf16 accumulation order: autocast caches one bf16 weight copy per forward, so the un-nested path
+  sums a weight's per-call gradients in bf16; with the cast cache off the gap is 2e-8). Code removed.

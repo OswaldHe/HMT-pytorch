@@ -4,9 +4,9 @@ For hybrid (Qwen3.5: Gated DeltaNet + attention) and pure recurrent backbones th
 natural extra memory channel: attention layers only see the current segment window, while the recurrent layers keep
 reading the whole history.  States flow *with gradient* across segments (BPTT).
 
-Gradient checkpointing safety: the per-segment input states are passed as a fresh, never-mutated dict through the
-model kwargs (`hmt_state_in`), so a recomputed layer forward during backward reads exactly the states it saw in the
-forward pass.  Outputs are written to a fresh dict (`hmt_state_out`).
+Gradient checkpointing safety: the per-segment input states are passed as a fresh dict through the model kwargs
+(`hmt_state_in`), so a recomputed layer forward during backward reads exactly the states it saw in the forward pass.
+Outputs are written to a fresh dict (`hmt_state_out`) once per layer, in the real forward (see _put_state).
 """
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _qwen35_gdn_forward(self, hidden_states, cache=None, attention_mask=None, **
     o, rec = chunk_gated_delta_rule(q, k, v, g=g, beta=beta, initial_state=rec_prev, output_final_state=True,
                                     use_qk_l2norm_in_kernel=True)
     if st_out is not None:
-        st_out[self.layer_idx] = (new_conv, rec)
+        _put_state(st_out, self.layer_idx, (new_conv, rec))
     o = self.norm(o.reshape(-1, self.head_v_dim), z.reshape(-1, self.head_v_dim)).reshape(B, T, -1)
     return self.out_proj(o)
 
@@ -98,6 +98,18 @@ class _LayerCache:
 
 
 _OWN_STATES = os.environ.get("HMT_NO_STATE_CLONE", "0") != "1"  # env switch only for the A/B equivalence test
+# Write each layer's carried state once, in the real forward. A gradient-checkpoint recompute in backward re-runs the
+# layer with the same kwargs, i.e. the same hmt_state_out dict; storing the recomputed state there (a tensor carrying
+# the recompute's whole autograd graph, never back-propagated) kept every recomputed layer's activations alive until
+# the segment's dict died -- the last segment's until the next sample (the carrier holds it). Skipping the rewrite
+# changes no value (the recompute reproduces the same numbers) and not the graph used by backward. Env switch = A/B.
+_WRITE_ONCE = os.environ.get("HMT_STATE_REWRITE", "0") != "1"
+
+
+def _put_state(st_out, idx, val):
+    if _WRITE_ONCE and idx in st_out:
+        return
+    st_out[idx] = val
 
 
 def _own(x):
@@ -113,46 +125,6 @@ def _own(x):
     return x
 
 
-# Nested (reentrant) checkpoint of the fla token mixer during HMT training. Memory only: the math is unchanged.
-# Why: the decoder block is already checkpointed (non-reentrant), but in backward a recomputed block keeps its token
-# mixer's recomputed activations until that mixer's backward node runs, and with the carried state (BPTT across
-# segments) those nodes wait for the state gradient of later segments, so recomputed mixers of ~3 backbone calls x 24
-# layers were live at once (15.9 of 23.7 GiB at the peak, GKA 11.7K tokens; tests/profile_hmt_mem.py). A reentrant
-# checkpoint stores only the mixer inputs and recomputes + back-propagates the mixer in one step. Cost: one extra mixer
-# forward per layer in backward. Carried-state tensors are passed positionally so their gradients flow (BPTT intact).
-MIXER_CKPT = os.environ.get("HMT_MIXER_CKPT", "0") == "1"
-
-
-def _mixer_ckpt_forward(self, hidden_states, prev, wm, attention_mask, output_attentions, kwargs):
-    from torch.utils._pytree import tree_flatten, tree_unflatten
-    from torch.utils.checkpoint import checkpoint
-    for k, v in kwargs.items():
-        assert not (torch.is_tensor(v) and v.requires_grad), f"mixer checkpoint: kwarg {k} requires grad"
-    leaves, spec = tree_flatten(prev)
-    tidx = [i for i, x in enumerate(leaves) if torch.is_tensor(x)]
-    box = {}
-
-    def run(h, *ts):
-        lv = list(leaves)
-        for i, t in zip(tidx, ts):
-            lv[i] = t
-        c = _LayerCache(self.layer_idx, tree_unflatten(lv, spec) if prev is not None else None)
-        self._hmt_wm = wm
-        try:
-            out = self._hmt_orig_forward(h, attention_mask=attention_mask, past_key_values=c, use_cache=True,
-                                         output_attentions=output_attentions, **kwargs)
-        finally:
-            self._hmt_wm = None
-        nl, nspec = tree_flatten(_own(c.new))
-        box["leaves"], box["spec"] = nl, nspec
-        return (out[0],) + tuple(x for x in nl if torch.is_tensor(x))
-
-    res = checkpoint(run, hidden_states, *[leaves[i] for i in tidx], use_reentrant=True)
-    it = iter(res[1:])
-    new = tree_unflatten([next(it) if torch.is_tensor(x) else x for x in box["leaves"]], box["spec"])
-    return res[0], new
-
-
 def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values=None, use_cache=False,
                        output_attentions=False, **kwargs):
     st_in = kwargs.pop("hmt_state_in", None)
@@ -162,13 +134,7 @@ def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values
     if st_in is None and st_out is None:
         return self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=past_key_values,
                                       use_cache=use_cache, output_attentions=output_attentions, **kwargs)
-    prev = st_in.get(self.layer_idx) if st_in else None
-    if MIXER_CKPT and self.training and torch.is_grad_enabled() and hidden_states.requires_grad:
-        o, new = _mixer_ckpt_forward(self, hidden_states, prev, wm, attention_mask, output_attentions, kwargs)
-        if st_out is not None:
-            st_out[self.layer_idx] = new
-        return o, None, past_key_values
-    c = _LayerCache(self.layer_idx, prev)
+    c = _LayerCache(self.layer_idx, st_in.get(self.layer_idx) if st_in else None)
     self._hmt_wm = wm  # read by the write/decay projection hooks (set again on checkpoint recompute)
     try:
         out = self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=c, use_cache=True,
@@ -176,7 +142,7 @@ def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values
     finally:
         self._hmt_wm = None
     if st_out is not None:
-        st_out[self.layer_idx] = _own(c.new) if _OWN_STATES else c.new
+        _put_state(st_out, self.layer_idx, _own(c.new) if _OWN_STATES else c.new)
     return out[0], out[1], past_key_values
 
 
