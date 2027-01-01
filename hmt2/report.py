@@ -208,12 +208,14 @@ def main():
                     bo = sorted(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in diff.values()) / len(diff)
                                 for _ in range(1000))
                     md.append(f"* {h} - {b}: {pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]")
-    eff = os.path.join(RES, "efficiency", "qwen08.json")
-    if os.path.exists(eff):
+    for tag, title in [("qwen08", "Qwen3.5-0.8B"), ("gdn", "GDN-1.3B")]:
+        eff = os.path.join(RES, "efficiency", f"{tag}.json")
+        if not os.path.exists(eff):
+            continue
         E = json.load(open(eff))
         names = [k for k in E if not k.startswith("_")]
         Ls = [r["L"] for r in E[names[0]]]
-        md += ["", "## Inference efficiency (MI210, prefill + 32 decode tokens; state = memory held before decoding)", "",
+        md += ["", f"## Inference efficiency, {title} (MI210, prefill + 32 decode tokens; state = memory held before decoding)", "",
                "| model | " + " | ".join(f"{L // 1024}K s / state GB / peak GB" for L in Ls) + " |",
                "|---|" + "---|" * len(Ls)]
         for n in names:
