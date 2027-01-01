@@ -415,3 +415,15 @@ distribution (v2.3 trains with it; its test2 result is pending).
 RULER test split (50/task): GKA 32.9/26.9/20.1/12.1/10.3/3.7 -> GKA+HMT 34.0/30.9/28.6/21.1/27.8/26.3 (4K..128K);
 paired +1.1 [-1,+3] / +4.0 / +8.6 / +9.1 / +17.4 / +22.6 (all CIs above 0 from 8K). HMT beats the SSM on all three SSMs
 from 8K up. 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98.5 at 4K/16K/64K/128K, no OOM.
+- C4 closed: write-once A/B on the Qwen3.5 path through train.py's batched entry point (q08_hmt_v22_L2k, 2 samples x 5
+  segments): old-vs-write-once gradient difference 5.4e-8 relative = the same-config run-to-run floor (4.5e-8, the Qwen
+  GDN kernels are not bit-deterministic); identical loss and peak (8.45 GiB).
+
+### 4B LongBench-E (pre-registered e_test) first results and a budget-neutral dev sweep (2027-01-01 12:30)
+- e_test avg: q4b_hmt_v22 50.92 (buckets 55.4/48.4/48.3) vs q4b_swa8k_ft 55.08 (59.3/53.7/51.8): HMT behind in every
+  bucket; gaps concentrated in passage_count / passage_retrieval (synthetic 40.0 vs 58.7) and code (59.2 vs 65.8).
+- Budget accounting: v2.2 re-reads ceil(24/2)=12 seed chunks + 12 next chunks = 3,072 tokens; its final attention
+  context is ~5.2K tokens (2K local + re-read), plus probe keys (~1K tokens' worth at 128K) -- no headroom vs SWA-6K.
+- Sweep (inference-only variants of q4b_hmt_v22, LongBench-E dev_small, never e_test), same ~5.2K budget: 3K or 4K
+  local segment with fewer re-read chunks; re-reading the chunk *before* each seed too (new opt-in `episodic_prev`,
+  default 0 = unchanged). SWA-6K/8K on the same items as references.
