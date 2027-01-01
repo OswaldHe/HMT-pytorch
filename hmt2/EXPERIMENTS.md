@@ -383,3 +383,9 @@ and higher transient peak beyond 32K.
   entry point (model(samples=...)) is queued (scripts/state_write_once_qwen_job.sh).
 - C6 Contamination screen: 5 random 12-gram probes per item catch a partial overlap of fraction f with probability
   1-(1-f)^5 (weak for multi-document contexts); PG19 not screened (no LongBench-E task uses books).
+- Job-script hazard found 2027-01-01: eval_job.sh / train_job.sh defaulted to 4 shards/ranks when NGPU was unset; on a
+  2-GPU allocation that crashes ranks 2-3 and the scorer would have scored half the items. Audit: every reported
+  result directory has all shards finished (2 of 2). Fix: shard count from the Slurm allocation, and the scorer refuses
+  to run unless every shard logged "finished". The 7 not-yet-started jobs queued with the old script copy were
+  cancelled before running and resubmitted (same arguments, dependencies and priorities; gdn_hmt23 no longer pinned
+  to c02 since it now fits in ~30 GiB).
