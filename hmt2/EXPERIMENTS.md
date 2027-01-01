@@ -407,3 +407,6 @@ Reading: the 4K gap is not caused by segmentation, memory tokens or the re-read 
 a 4K span ~2 points worse than the baseline, which is fine-tuned on continuous 16K text while HMT training only shows
 the backbone <=2K segments with inserted memory/re-read tokens. An untrained change of re-read placement is far out of
 distribution (v2.3 trains with it; its test2 result is pending).
+- Per the user (2027-01-01 08:30): "don't worry about the 4K gap" -- the SSM target is better long-context scaling,
+  which v2.2 already shows (GDN/KDA from 8K up). The GDN v2.3 training + test2 evaluation (queued, never started) was
+  cancelled to free GPU time; v2.3 stays pre-registered but unrun, and the 4K gap is reported as is.
