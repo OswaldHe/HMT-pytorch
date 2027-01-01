@@ -92,5 +92,10 @@
   "ckpt": "/home/oswaldhe/hmt_work/ckpt/q4b_hmt_v22",
   "mode": "hmt"
  },
- "_note_q4b": "Qwen3.5-4B-Base study (user request, 2026-12-30 ~19:00, registered before any 4B run): LoRA r=16 alpha=32 on all backbone linear layers (q/k/v/o, gate/up/down, GDN in_proj_qkv/in_proj_z/out_proj), embeddings frozen; HMT params fully trained; 250 steps x 16 samples on the same Qwen-tokenizer mixture; lr 1e-4 (LoRA) / 2e-4 (HMT params); identical for full-attention (reference), SWA-8K (memory match: ~312 MB state vs HMT ~320 MB at 128K) and HMT v2.2 (v2.2 recipe, probe heads by the training-data rule from analyze_heads on the 4B base model). Evaluation: RULER test split seed 7, --limit 25 per task, lengths 4K/16K/64K/128K; LongBench for SWA-8K and HMT (full attention if time)."
+ "_note_q4b": "Qwen3.5-4B-Base study (user request, 2026-12-30 ~19:00, registered before any 4B run): LoRA r=16 alpha=32 on all backbone linear layers (q/k/v/o, gate/up/down, GDN in_proj_qkv/in_proj_z/out_proj), embeddings frozen; HMT params fully trained; 250 steps x 16 samples on the same Qwen-tokenizer mixture; lr 1e-4 (LoRA) / 2e-4 (HMT params); identical for full-attention (reference), SWA-8K (memory match: ~312 MB state vs HMT ~320 MB at 128K) and HMT v2.2 (v2.2 recipe, probe heads by the training-data rule from analyze_heads on the 4B base model). Evaluation: RULER test split seed 7, --limit 25 per task, lengths 4K/16K/64K/128K; LongBench for SWA-8K and HMT (full attention if time).",
+ "q4b_swa6k_ft": {
+  "ckpt": "/home/oswaldhe/hmt_work/ckpt/q4b_swa6k_ft",
+  "mode": "base"
+ },
+ "_note_q4b_swa6k": "Memory-matched 4B SWA baseline (user rule: SWA at similar memory to HMT). Measured SWA state = 93.9 MB + 32 KiB/token of window (8 attention layers x 4 KV heads x 256 dims x K,V x bf16); SWA-6K = 295 MB >= HMT v2.2's measured 244/252/267/278/285 MB at 8-128K, i.e. at least HMT's state at every length. Same recipe as q4b_swa8k_ft (LoRA r16, 250 steps, bs16, lr 1e-4, seed 0, same data). Pre-registered 2027-01-01 before training; evaluated on the same RULER test split (25/task, 4K/16K/64K/128K) and LongBench. SWA-8K (362 MB) stays reported as the larger-state reference."
 }

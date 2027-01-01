@@ -55,6 +55,9 @@ def parse():
     p.add_argument("--lora_alpha", type=int, default=32)
     p.add_argument("--lora_targets", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj,in_proj_qkv,in_proj_z,out_proj")
     p.add_argument("--zero1", action="store_true", help="shard AdamW states across ranks (ZeRO-1; identical math)")
+    p.add_argument("--mixer_ckpt", action="store_true",
+                   help="fla backbones: nested reentrant checkpoint of the token mixer (memory only, identical math); "
+                        "replaces DDP by a parameter broadcast + averaged gradient all-reduce (DDP's math)")
     p.add_argument("--summary_mb", type=int, default=16, help="segments per summary forward (memory only)")
     p.add_argument("--swa_window", type=int, default=0, help="base mode: sliding-window attention baseline (window)")
     p.add_argument("--micro_bs", type=int, default=1, help="HMT: max samples per segment-synchronous micro-batch")
@@ -266,7 +269,17 @@ def main():
     if args.mode == "hmt":
         model.summary_mb = args.summary_mb
     # gradient_as_bucket_view: grads live in DDP's buckets (no second copy) -- memory only, identical math
-    dmodel = DDP(model, device_ids=[local], find_unused_parameters=False, gradient_as_bucket_view=True)
+    if args.mixer_ckpt:
+        # reentrant backward re-fires parameter hooks once per checkpoint call, which DDP's reducer rejects; do what
+        # DDP does by hand: same initial weights on every rank, gradients averaged over ranks before the step
+        import hmt2.state as _state
+        _state.MIXER_CKPT = True
+        with torch.no_grad():
+            for t in list(model.parameters()) + list(model.buffers()):
+                dist.broadcast(t.data, 0)
+        dmodel = model
+    else:
+        dmodel = DDP(model, device_ids=[local], find_unused_parameters=False, gradient_as_bucket_view=True)
 
     n_params = sum(p.numel() for p in model.parameters())
     n_hmt = sum(p.numel() for p in hmt_params)
@@ -314,7 +327,7 @@ def main():
             mbs = [[s] for s in mine]
         for j, mb in enumerate(mbs):
             sync = j == len(mbs) - 1
-            ctx = dmodel.no_sync() if not sync else _null()
+            ctx = dmodel.no_sync() if not sync and not args.mixer_ckpt else _null()
             with ctx:
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     if args.mode == "hmt":
@@ -333,6 +346,8 @@ def main():
                     aux_acc[ai, 0] += float(out[k])
                     aux_acc[ai, 1] += 1
             n_mb_total += 1
+        if args.mixer_ckpt:
+            allreduce_grads(model, world)
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
         opt.step()
         opt.zero_grad(set_to_none=True)
@@ -394,6 +409,28 @@ def save(model, args, cfg, ckpt_dir, step):
                "hmt": cfg.to_dict() if args.mode == "hmt" else None, "args": vars(args)},
               open(os.path.join(ckpt_dir, "meta.json"), "w"), indent=1)
     print(f"saved {ckpt_dir} @ step {step}", flush=True)
+
+
+def allreduce_grads(model, world, bucket_numel=1 << 26):
+    """Average gradients over ranks in ~256 MB fp32 buckets (DDP's math: sum / world). A parameter with no gradient
+    on this rank contributes zeros, so every rank reduces the same buckets."""
+    ps = [p for p in model.parameters() if p.requires_grad]
+    for p in ps:
+        if p.grad is None:
+            p.grad = torch.zeros_like(p)
+    i = 0
+    while i < len(ps):
+        j, n = i, 0
+        while j < len(ps) and (n == 0 or n + ps[j].numel() <= bucket_numel) and ps[j].grad.dtype == ps[i].grad.dtype:
+            n += ps[j].numel()
+            j += 1
+        gs = [p.grad for p in ps[i:j]]
+        flat = torch._utils._flatten_dense_tensors(gs)
+        dist.all_reduce(flat)
+        flat.div_(world)
+        for g, f in zip(gs, torch._utils._unflatten_dense_tensors(flat, gs)):
+            g.copy_(f)
+        i = j
 
 
 class _null:

@@ -113,6 +113,46 @@ def _own(x):
     return x
 
 
+# Nested (reentrant) checkpoint of the fla token mixer during HMT training. Memory only: the math is unchanged.
+# Why: the decoder block is already checkpointed (non-reentrant), but in backward a recomputed block keeps its token
+# mixer's recomputed activations until that mixer's backward node runs, and with the carried state (BPTT across
+# segments) those nodes wait for the state gradient of later segments, so recomputed mixers of ~3 backbone calls x 24
+# layers were live at once (15.9 of 23.7 GiB at the peak, GKA 11.7K tokens; tests/profile_hmt_mem.py). A reentrant
+# checkpoint stores only the mixer inputs and recomputes + back-propagates the mixer in one step. Cost: one extra mixer
+# forward per layer in backward. Carried-state tensors are passed positionally so their gradients flow (BPTT intact).
+MIXER_CKPT = os.environ.get("HMT_MIXER_CKPT", "0") == "1"
+
+
+def _mixer_ckpt_forward(self, hidden_states, prev, wm, attention_mask, output_attentions, kwargs):
+    from torch.utils._pytree import tree_flatten, tree_unflatten
+    from torch.utils.checkpoint import checkpoint
+    for k, v in kwargs.items():
+        assert not (torch.is_tensor(v) and v.requires_grad), f"mixer checkpoint: kwarg {k} requires grad"
+    leaves, spec = tree_flatten(prev)
+    tidx = [i for i, x in enumerate(leaves) if torch.is_tensor(x)]
+    box = {}
+
+    def run(h, *ts):
+        lv = list(leaves)
+        for i, t in zip(tidx, ts):
+            lv[i] = t
+        c = _LayerCache(self.layer_idx, tree_unflatten(lv, spec) if prev is not None else None)
+        self._hmt_wm = wm
+        try:
+            out = self._hmt_orig_forward(h, attention_mask=attention_mask, past_key_values=c, use_cache=True,
+                                         output_attentions=output_attentions, **kwargs)
+        finally:
+            self._hmt_wm = None
+        nl, nspec = tree_flatten(_own(c.new))
+        box["leaves"], box["spec"] = nl, nspec
+        return (out[0],) + tuple(x for x in nl if torch.is_tensor(x))
+
+    res = checkpoint(run, hidden_states, *[leaves[i] for i in tidx], use_reentrant=True)
+    it = iter(res[1:])
+    new = tree_unflatten([next(it) if torch.is_tensor(x) else x for x in box["leaves"]], box["spec"])
+    return res[0], new
+
+
 def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values=None, use_cache=False,
                        output_attentions=False, **kwargs):
     st_in = kwargs.pop("hmt_state_in", None)
@@ -122,7 +162,13 @@ def _fla_layer_forward(self, hidden_states, attention_mask=None, past_key_values
     if st_in is None and st_out is None:
         return self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=past_key_values,
                                       use_cache=use_cache, output_attentions=output_attentions, **kwargs)
-    c = _LayerCache(self.layer_idx, st_in.get(self.layer_idx) if st_in else None)
+    prev = st_in.get(self.layer_idx) if st_in else None
+    if MIXER_CKPT and self.training and torch.is_grad_enabled() and hidden_states.requires_grad:
+        o, new = _mixer_ckpt_forward(self, hidden_states, prev, wm, attention_mask, output_attentions, kwargs)
+        if st_out is not None:
+            st_out[self.layer_idx] = new
+        return o, None, past_key_values
+    c = _LayerCache(self.layer_idx, prev)
     self._hmt_wm = wm  # read by the write/decay projection hooks (set again on checkpoint recompute)
     try:
         out = self._hmt_orig_forward(hidden_states, attention_mask=attention_mask, past_key_values=c, use_cache=True,
