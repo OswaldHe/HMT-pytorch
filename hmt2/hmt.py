@@ -52,6 +52,7 @@ class HMTConfig:
     episodic_dim: int = 256
     episodic_heads: int = 1      # query/key heads; a chunk's score is the max over heads and its tokens
     episodic_neighbors: int = 0  # also re-read the next n chunks after each selected chunk (needles across boundaries)
+    episodic_prev: int = 0       # also re-read the previous n chunks (context that precedes a match, e.g. its header)
     episodic_merge: bool = False # contiguous selected chunks form one span with a single separator
     episodic_attn: int = 0       # >0: select chunks with the backbone's own q/k (last n attention layers), see probe.py
     episodic_attn_q: int = 64    # queries = last n prompt tokens
@@ -296,8 +297,8 @@ class HMT(nn.Module):
                 lp = ch.log_softmax(-1)
                 loss = -lp[0, tgt].mean()
                 aux["ep_loss"] = loss.detach()
-        nb = cfg.episodic_neighbors
-        k = min(max(1, -(-cfg.episodic_topk // (1 + nb))), n_ch)  # seeds; neighbours fill the rest of the budget
+        nb, pv = cfg.episodic_neighbors, cfg.episodic_prev
+        k = min(max(1, -(-cfg.episodic_topk // (1 + nb + pv))), n_ch)  # seeds; neighbours fill the rest of the budget
         top = sel[0][:n_ch].topk(k).indices.tolist()
         if tgt:
             aux["ep_hit"] = torch.tensor(float(all(t in top for t in tgt)), device=emb.device)
@@ -309,8 +310,9 @@ class HMT(nn.Module):
                     if t not in top:
                         top = top[:-1] if len(top) >= k else top
                         top = [t] + top
-        if nb > 0:
-            top = top + [t + j for t in top for j in range(1, nb + 1) if t + j < n_ch]
+        if nb > 0 or pv > 0:
+            top = top + [t + j for t in top for j in range(1, nb + 1) if t + j < n_ch] \
+                + [t - j for t in top for j in range(1, pv + 1) if t - j >= 0]
         top = sorted(set(top))
         sep = self.ep_sep.to(emb.dtype)[None].expand(B, 1, -1)
         pieces = []
