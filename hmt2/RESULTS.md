@@ -104,7 +104,7 @@ Paired difference of the 16-task average (same items, 95% bootstrap CI):
 * q08_hmt_v22_lite - q08_base_ft_full: -0.13 [-0.94, +0.77]
 * q08_hmt_v22_lite - q08_swa8k_ft: +0.88 [+0.10, +1.79]
 
-## Inference efficiency (MI210, prefill + 32 decode tokens; state = memory held before decoding)
+## Inference efficiency, Qwen3.5-0.8B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 
 | model | 8K s / state GB / peak GB | 16K s / state GB / peak GB | 32K s / state GB / peak GB | 64K s / state GB / peak GB | 128K s / state GB / peak GB | 256K s / state GB / peak GB |
 |---|---|---|---|---|---|---|
@@ -115,3 +115,10 @@ Paired difference of the 16-task average (same items, 95% bootstrap CI):
 | hmt_faithful | 1.6 / 0.05 / 0.23 | 2.0 / 0.05 / 0.54 | 2.8 / 0.05 / 1.15 | 4.6 / 0.05 / 1.23 | 7.9 / 0.05 / 1.30 | 14.5 / 0.05 / 1.43 |
 | hmt_v22 | 1.9 / 0.10 / 0.37 | 2.3 / 0.10 / 0.46 | 3.2 / 0.12 / 1.08 | 5.0 / 0.15 / 1.23 | 8.5 / 0.19 / 1.30 | 15.7 / 0.30 / 1.43 |
 | hmt_v22_lite | 1.9 / 0.09 / 0.31 | 2.2 / 0.09 / 0.47 | 3.1 / 0.10 / 1.08 | 4.9 / 0.11 / 1.23 | 8.4 / 0.13 / 1.30 | 15.5 / 0.18 / 1.43 |
+
+## Inference efficiency, GDN-1.3B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
+
+| model | 8K s / state GB / peak GB | 16K s / state GB / peak GB | 32K s / state GB / peak GB | 64K s / state GB / peak GB | 128K s / state GB / peak GB | 256K s / state GB / peak GB |
+|---|---|---|---|---|---|---|
+| gdn | 1.9 / 0.09 / 0.60 | 2.1 / 0.09 / 0.63 | 2.6 / 0.09 / 0.63 | 3.7 / 0.09 / 0.63 | 6.0 / 0.09 / 0.63 | 10.3 / 0.09 / 0.63 |
+| gdn_hmt_v22 | 2.3 / 0.17 / 0.47 | 2.8 / 0.18 / 0.54 | 3.9 / 0.18 / 1.27 | 5.9 / 0.19 / 1.45 | 10.1 / 0.21 / 1.58 | 18.2 / 0.24 / 1.85 |

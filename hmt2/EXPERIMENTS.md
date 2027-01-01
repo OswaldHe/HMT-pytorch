@@ -264,3 +264,17 @@ outside the PyTorch allocator by the same process (GPU isolation verified: each 
 Resubmitted exactly as registered except --zero1 (optimizer-state sharding; identical math) and --summary_mb 4 (summary
 passes in micro-batches of 4; identical math) on 4 GPUs, global batch unchanged. The post-hoc gdn_hmt_v23 job is
 resubmitted with the same two flags on 4 GPUs (its first attempt OOMed the same way).
+
+## Cost of HMT on an SSM (GDN-1.3B, MI210, prefill + 32 decode tokens) -- 2026-12-31 17:10
+
+| | 8K | 16K | 32K | 64K | 128K | 256K |
+|---|---|---|---|---|---|---|
+| GDN state MB | 85 | 85 | 85 | 85 | 85 | 85 |
+| GDN+HMT v2.2 state MB | -- | 177 | 182 | 191 | 207 | 242 |
+| GDN latency s | 1.9 | 2.1 | 2.6 | 3.7 | 6.0 | 10.3 |
+| GDN+HMT v2.2 latency s | -- | 2.8 | 3.9 | 5.9 | 10.1 | 18.2 |
+
+HMT is not free on an SSM: ~+90 MB fixed (memory-token states, final-segment cache) plus ~0.27 KB/token of int8 probe keys
+(one head), and ~1.7x latency (probe pass, summary passes, episodic re-read). Peak extra memory 1.6-1.9 GB vs 0.63 GB.
+In exchange: +19 to +36 RULER points at 16K-128K (GDN), +15 to +27 (KDA). The SSM baseline's state is constant, so this is a
+real trade-off, reported as such (the user's criterion for SSMs is accuracy vs the SSM itself).
