@@ -53,6 +53,8 @@ def load_task(task, limit=None, split="v1"):
         return rows[:limit] if limit else rows
     if split == "e_devsmall":
         keep = set(json.load(open(os.path.join(HERE, "longbench_e_devsmall.json")))["dev_small"][task])
+    elif split == "e_confirm":
+        keep = set(json.load(open(os.path.join(HERE, "longbench_e_confirm.json")))["confirm"][task])
     else:
         keep = set(e_manifest()[split[2:]][task])
     rows = []
@@ -201,10 +203,17 @@ def score(args):
 def task_list(args):
     if args.tasks:
         return args.tasks
+    if args.split == "e_confirm":
+        return list(json.load(open(os.path.join(HERE, "longbench_e_confirm.json")))["confirm"].keys())
     return EN_TASKS if args.split == "v1" else list(e_manifest()["test"].keys())
 
 
+REPORTABLE_SPLITS = ("v1", "e_test", "e_confirm")
+
+
 def FINAL_REQUIRES_PREREG(args):
+    if args.dev and args.split in REPORTABLE_SPLITS:
+        raise SystemExit(f"--dev (ad-hoc spec) is refused on the reportable split {args.split}; use e_dev / e_devsmall")
     return not args.dev
 
 
@@ -222,7 +231,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["run", "score"])
     p.add_argument("--tasks", nargs="+", default=None)
-    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev", "e_devsmall"],
+    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev", "e_devsmall", "e_confirm"],
                    help="v1 = LongBench; e_test / e_dev = fresh LongBench-E items (hmt2/longbench_e_manifest.json)")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--spec", default=None)

@@ -15,4 +15,5 @@ python -m hmt2.bench_efficiency --out $HMT_WORK/results/efficiency/q4b.json --le
   --spec "swa8k={\"ckpt\": \"$C/q4b_swa8k_ft\", \"mode\": \"base\"}" \
   --spec "swa6k={\"ckpt\": \"$C/q4b_swa6k_ft\", \"mode\": \"base\"}" \
   --spec "hmt_v22={\"ckpt\": \"$C/q4b_hmt_v22\", \"mode\": \"hmt\"}" \
+  --spec "hmt_v24={\"ckpt\": \"$C/q4b_hmt_v24\", \"mode\": \"hmt\"}" \
   --spec "full_attention={\"ckpt\": \"$C/q4b_base_ft\", \"mode\": \"base\"}" 2>&1 | grep -vE "Warning|warn\("
