@@ -36,10 +36,29 @@ CATEGORIES = {
 }
 
 
-def load_task(task, limit=None):
-    rows = [json.loads(l) for l in open(os.path.join(DATA, f"{task}.jsonl"))]
-    for i, r in enumerate(rows):
-        r["_idx"] = i
+E_BUCKETS = [(0, 4000), (4000, 8000), (8000, 10 ** 9)]  # LongBench-E length buckets (words)
+
+
+def e_manifest():
+    return json.load(open(os.path.join(HERE, "longbench_e_manifest.json")))
+
+
+def load_task(task, limit=None, split="v1"):
+    """split v1: LongBench v1 file. e_test / e_dev: the fresh LongBench-E items of hmt2/longbench_e_manifest.json
+    (_idx = line number in the *_e.jsonl file, a different index space from v1)."""
+    if split == "v1":
+        rows = [json.loads(l) for l in open(os.path.join(DATA, f"{task}.jsonl"))]
+        for i, r in enumerate(rows):
+            r["_idx"] = i
+        return rows[:limit] if limit else rows
+    keep = set(e_manifest()[split[2:]][task])
+    rows = []
+    for i, line in enumerate(open(os.path.join(DATA, f"{task}_e.jsonl"))):
+        r = json.loads(line)
+        if r["_id"] in keep:
+            r["_idx"] = i
+            rows.append(r)
+    assert len(rows) == len(keep), (task, len(rows), len(keep))
     return rows[:limit] if limit else rows
 
 
@@ -55,9 +74,12 @@ def run(args):
         from hmt2.infer import run_meta
         json.dump(run_meta(model), open(os.path.join(args.out, "meta.json"), "w"), indent=1)
     items = []
-    for t in args.tasks:
-        for r in load_task(t, args.limit):
+    for t in task_list(args):
+        for r in load_task(t, args.limit, args.split):
             items.append((t, r))
+    if args.rank == 0:
+        json.dump({"split": args.split, "tasks": task_list(args), "n": len(items)},
+                  open(os.path.join(args.out, "split.json"), "w"))
     items.sort(key=lambda x: -x[1]["length"])
     mine = items[args.rank::args.world]
     os.makedirs(args.out, exist_ok=True)
@@ -130,11 +152,11 @@ def score(args):
         rows += [json.loads(l) for l in open(f)]
     by = {}
     for r in rows:
-        if (r["task"], r["idx"]) in CONTAMINATED:
+        if args.split == "v1" and (r["task"], r["idx"]) in CONTAMINATED:  # v1 indices only
             continue
         by.setdefault(r["task"], []).append(r)
-    res = {}
-    for t in EN_TASKS:
+    res, per_item = {}, {}
+    for t in task_list(args):
         if t not in by:
             continue
         tot = 0.0
@@ -146,20 +168,37 @@ def score(args):
             for gt in r["answers"]:
                 s = max(s, d2m[t](pred, gt, all_classes=r["all_classes"]))
             tot += s
+            per_item[(t, r["idx"])] = (s, r["length"])
         res[t] = round(100 * tot / len(by[t]), 2)
+    buckets = {}
+    if args.split != "v1":  # LongBench-E reporting: task-averaged score within each length bucket
+        for lo, hi in E_BUCKETS:
+            tv = []
+            for t in res:
+                v = [sc for (tt, _), (sc, ln) in per_item.items() if tt == t and lo <= ln < hi]
+                if v:
+                    tv.append(100 * sum(v) / len(v))
+            if tv:
+                buckets[f"{lo // 1000}-{hi // 1000 if hi < 10 ** 9 else 'inf'}k"] = round(sum(tv) / len(tv), 2)
     cats = {}
     for c, ts in CATEGORIES.items():
         v = [res[t] for t in ts if t in res]
         if v:
             cats[c] = round(sum(v) / len(v), 2)
-    out = {"tasks": res, "categories": cats, "avg": round(sum(res.values()) / max(len(res), 1), 2),
-           "n": {t: len(by[t]) for t in by}, "oom": sum(1 for r in rows if r.get("err"))}
+    out = {"split": args.split, "tasks": res, "categories": cats, "avg": round(sum(res.values()) / max(len(res), 1), 2),
+           "buckets": buckets, "n": {t: len(by[t]) for t in by}, "oom": sum(1 for r in rows if r.get("err"))}
     json.dump(out, open(os.path.join(args.out, "scores.json"), "w"), indent=1)
     for t, v in res.items():
         print(f"{t:22s}{v:7.2f}  (n={len(by[t])})")
     print("categories:", cats)
-    print("AVG", out["avg"], "OOM", out["oom"])
+    print("AVG", out["avg"], "OOM", out["oom"], "buckets", buckets)
     return out
+
+
+def task_list(args):
+    if args.tasks:
+        return args.tasks
+    return EN_TASKS if args.split == "v1" else list(e_manifest()["test"].keys())
 
 
 def FINAL_REQUIRES_PREREG(args):
@@ -179,7 +218,9 @@ def resolve_spec(args):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["run", "score"])
-    p.add_argument("--tasks", nargs="+", default=EN_TASKS)
+    p.add_argument("--tasks", nargs="+", default=None)
+    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev"],
+                   help="v1 = LongBench; e_test / e_dev = fresh LongBench-E items (hmt2/longbench_e_manifest.json)")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--spec", default=None)
     p.add_argument("--out", default=None)
