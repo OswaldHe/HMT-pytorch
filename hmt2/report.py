@@ -158,8 +158,8 @@ def main():
                 md.append(f"### backbone: {g}")
                 ruler_section(RR, split, md)
 
-    def lb_item_scores(d):
-        """per-item LongBench scores (official metrics, contaminated items excluded) -> {task: {idx: score}}"""
+    def lb_item_scores(d, v1=True):
+        """per-item LongBench scores (official metrics) -> {task: {idx: (score, length)}}; v1: contaminated excluded"""
         import sys
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "longbench"))
         from hmt2.eval_longbench import CONTAMINATED
@@ -173,43 +173,61 @@ def main():
         out = {}
         for r in _rows(d):
             t = r["task"]
-            if (t, r["idx"]) in CONTAMINATED:
+            if v1 and (t, r["idx"]) in CONTAMINATED:
                 continue
             pred = r["pred"]
             if t in ["trec", "triviaqa", "samsum"]:
                 pred = pred.lstrip("\n").split("\n")[0]
-            out.setdefault(t, {})[r["idx"]] = max(d2m[t](pred, gt, all_classes=r["all_classes"]) for gt in r["answers"])
+            out.setdefault(t, {})[r["idx"]] = (max(d2m[t](pred, gt, all_classes=r["all_classes"]) for gt in r["answers"]),
+                                               r["length"])
         return out
 
-    lb = {}
-    for f in sorted(glob.glob(os.path.join(RES, "longbench", "*", "scores.json"))):
-        name = os.path.basename(os.path.dirname(f))
-        if not name.startswith("_"):
-            lb[name] = json.load(open(f))
-    if lb:
-        md += ["## LongBench (English, 16 tasks; contaminated items excluded)", "",
-               "| model | " + " | ".join(LB_CATS) + " | avg |", "|---|" + "---|" * (len(LB_CATS) + 1)]
+    def paired(a_, b_, lo=0, hi=10 ** 9):
+        """task-averaged paired difference (points) with a 95% bootstrap CI, items with lo <= length < hi"""
+        tasks = sorted(set(a_) & set(b_))
+        diff = {}
+        for t in tasks:
+            ks = [i for i in sorted(set(a_[t]) & set(b_[t])) if lo <= a_[t][i][1] < hi]
+            if ks:
+                diff[t] = [a_[t][i][0] - b_[t][i][0] for i in ks]
+        rng = random.Random(0)
+        pt = 100 * sum(sum(v) / len(v) for v in diff.values()) / len(diff)
+        bo = sorted(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in diff.values()) / len(diff)
+                    for _ in range(1000))
+        return f"{pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]"
+
+    for sub, v1, title in [("longbench", True, "LongBench (English, 16 tasks; contaminated items excluded)"),
+                           ("longbench_e", False, "LongBench-E fresh test split (12 tasks, 25 items per task per length "
+                                                  "bucket; items not in LongBench v1, screened against LongAlign)")]:
+        lb = {}
+        for f in sorted(glob.glob(os.path.join(RES, sub, "*", "scores.json"))):
+            name = os.path.basename(os.path.dirname(f))
+            if not name.startswith("_"):
+                lb[name] = json.load(open(f))
+        if not lb:
+            continue
+        bk = [] if v1 else ["0-4k", "4-8k", "8-infk"]
+        md += [f"## {title}", "",
+               "| model | " + " | ".join(LB_CATS) + " | avg |" + "".join(f" {b} words |" for b in bk),
+               "|---|" + "---|" * (len(LB_CATS) + 1 + len(bk))]
         for name, v in lb.items():
             md.append(f"| {name} | " + " | ".join(f"{v['categories'].get(c, float('nan')):.2f}" for c in LB_CATS)
-                      + f" | {v['avg']:.2f} |")
-        items = {n: lb_item_scores(os.path.join(RES, "longbench", n)) for n in lb}
+                      + f" | {v['avg']:.2f} |" + "".join(f" {v.get('buckets', {}).get(b, float('nan')):.2f} |" for b in bk))
+        items = {n: lb_item_scores(os.path.join(RES, sub, n), v1) for n in lb}
         hm = [n for n in lb if "hmt" in n]
         bs = [n for n in lb if "hmt" not in n]
         if hm and bs:
-            md += ["", "Paired difference of the 16-task average (same items, 95% bootstrap CI):", ""]
+            md += ["", "Paired difference of the task average (same items, 95% bootstrap CI)"
+                   + ("" if v1 else "; overall, then per length bucket <4K / 4-8K / >=8K words") + ":", ""]
             for h in hm:
                 for b in bs:
                     if backbone_of(h) != backbone_of(b):
                         continue
-                    a_, b_ = items[h], items[b]
-                    tasks = sorted(set(a_) & set(b_))
-                    keys = {t: sorted(set(a_[t]) & set(b_[t])) for t in tasks}
-                    diff = {t: [a_[t][i] - b_[t][i] for i in keys[t]] for t in tasks}
-                    rng = random.Random(0)
-                    pt = 100 * sum(sum(v) / len(v) for v in diff.values()) / len(diff)
-                    bo = sorted(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in diff.values()) / len(diff)
-                                for _ in range(1000))
-                    md.append(f"* {h} - {b}: {pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]")
+                    line = f"* {h} - {b}: {paired(items[h], items[b])}"
+                    if not v1:
+                        line += " | " + " / ".join(paired(items[h], items[b], lo, hi)
+                                                  for lo, hi in [(0, 4000), (4000, 8000), (8000, 10 ** 9)])
+                    md.append(line)
     for tag, title in [("qwen08", "Qwen3.5-0.8B"), ("q4b", "Qwen3.5-4B"), ("gdn", "GDN-1.3B")]:
         eff = os.path.join(RES, "efficiency", f"{tag}.json")
         if not os.path.exists(eff):
