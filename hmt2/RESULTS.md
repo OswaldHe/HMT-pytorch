@@ -16,6 +16,13 @@
 |---|---|---|---|---|---|---|
 | gdn_hmt_v22 - gdn_base_ft | -2.9 [-5,-1] | +2.8 [+0,+5] | +19.0 [+16,+23] | +28.7 [+26,+32] | +35.3 [+32,+38] | +35.6 [+32,+39] |
 
+### backbone: gka
+## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
+
+| model | git | 4K | 8K | 16K | 32K | 64K | 128K | OOM |
+|---|---|---|---|---|---|---|---|---|
+| gka_base_ft | 3ba71f7 | 32.9 [31,35] | 26.9 [25,29] | 20.1 [18,22] | 12.1 [10,14] | 10.3 [8,12] | 3.7 [2,5] | 0 |
+
 ### backbone: kda
 ## RULER NIAH `test` split (50 samples/task, avg of 8 tasks, 95% CI)
 
@@ -59,6 +66,27 @@
 | q08_hmt_v22_lite - q08_base_ft_swa16k | -1.4 [-3,-0] | -14.1 [-17,-11] | -12.1 [-14,-10] | +28.0 [+23,+33] | +40.4 [+36,+45] | +64.6 [+61,+68] |
 | q08_hmt_v22_lite - q08_swa2k_ft | +39.6 [+36,+43] | +42.9 [+39,+46] | +54.9 [+52,+58] | +54.7 [+52,+58] | +49.0 [+46,+52] | +60.7 [+58,+63] |
 | q08_hmt_v22_lite - q08_swa8k_ft | +2.6 [+0,+5] | -7.4 [-11,-4] | +40.1 [+35,+45] | +52.0 [+48,+56] | +53.8 [+50,+58] | +68.7 [+66,+72] |
+
+### backbone: q4b
+## RULER NIAH `test` split (25 samples/task, avg of 8 tasks, 95% CI)
+
+| model | git | 4K | 16K | 64K | 128K | OOM |
+|---|---|---|---|---|---|---|
+| q4b_hmt_v22 | 3ba71f7 | 99.1 [98,100] | 98.5 [97,100] | 97.1 [95,98] | 92.5 [89,95] | 0 |
+| q4b_swa8k_ft | 3ba71f7 | 99.1 [98,100] | 50.6 [44,57] | 10.6 [7,14] | 5.0 [2,8] | 0 |
+
+### Paired differences (HMT - baseline, same test items, 95% bootstrap CI)
+
+| pair | 4K | 16K | 64K | 128K |
+|---|---|---|---|---|
+| q4b_hmt_v22 - q4b_swa8k_ft | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
+
+### backbone: gdn
+## RULER NIAH `test2` split (50 samples/task, avg of 8 tasks, 95% CI)
+
+| model | git | 4K | 8K | 16K | 32K | 64K | 128K | OOM |
+|---|---|---|---|---|---|---|---|---|
+| gdn_base_ft | 3ba71f7 | 59.5 [57,62] | 45.7 [43,48] | 33.1 [30,36] | 19.6 [18,22] | 17.2 [15,19] | 11.5 [10,13] | 0 |
 
 ## LongBench (English, 16 tasks; contaminated items excluded)
 

@@ -242,3 +242,18 @@ The first rt_q4b_swa8k run failed at load time: RULER data dirs are keyed by tok
 Qwen3.5-4B-Base and -0.8B-Base have byte-identical tokenizer.json / vocab.json / merges.txt (only the chat template's
 thinking default differs, unused by raw RULER prompts), so `data/ruler_test/Qwen__Qwen3.5-4B-Base` is a symlink to the
 0.8B seed-7 split: the 4B models see exactly the same token ids; --limit 25 takes the first 25 of the 50 items per task.
+
+## Qwen3.5-4B held-out RULER (seed 7, 25/task, as pre-registered) -- 2026-12-31 16:35
+
+| model | 4K | 16K | 64K | 128K |
+|---|---|---|---|---|
+| 4B + HMT v2.2 (LoRA) | 99.1 | 98.5 | 97.1 | 92.5 |
+| 4B SWA-8K (LoRA, memory-matched) | 99.1 | 50.6 | 10.6 | 5.0 |
+| paired diff [95% CI] | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
+
+- Evidence recall_hit 42% (4K, where the segment itself holds most of the context) -> 90/98/98% at 16K/64K/128K.
+  The single probe head chosen on training data ("0:3") retrieves better at 4B than the four heads did at 0.8B.
+- The only visible losses are at 128K on multikey_2/3 (72/88) and multivalue (82).
+- Training cost on 2 MI210: HMT 0.79K tok/s (17.5 h) vs SWA-8K 1.6K tok/s (8.9 h). Final val LongAlign loss 0.954 (HMT)
+  vs 0.986 (SWA-8K); synthetic exact 92/88/79% vs 100/54/21% (8/16/32K).
+- GKA baseline (primed from GDN, 300 steps FT) on the same protocol: 32.9 / 26.9 / 20.1 / 12.1 / 10.3 / 3.7.
