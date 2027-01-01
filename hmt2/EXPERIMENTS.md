@@ -410,3 +410,8 @@ distribution (v2.3 trains with it; its test2 result is pending).
 - Per the user (2027-01-01 08:30): "don't worry about the 4K gap" -- the SSM target is better long-context scaling,
   which v2.2 already shows (GDN/KDA from 8K up). The GDN v2.3 training + test2 evaluation (queued, never started) was
   cancelled to free GPU time; v2.3 stays pre-registered but unrun, and the 4K gap is reported as is.
+
+### GKA + HMT v2.2 (pre-registered; trained 2027-01-01 00:52-06:50 after the memory fix, 2 GPUs, ZeRO-1)
+RULER test split (50/task): GKA 32.9/26.9/20.1/12.1/10.3/3.7 -> GKA+HMT 34.0/30.9/28.6/21.1/27.8/26.3 (4K..128K);
+paired +1.1 [-1,+3] / +4.0 / +8.6 / +9.1 / +17.4 / +22.6 (all CIs above 0 from 8K). HMT beats the SSM on all three SSMs
+from 8K up. 4B full-attention reference (RULER test, 25/task): 99.9/99.1/99.0/98.5 at 4K/16K/64K/128K, no OOM.
