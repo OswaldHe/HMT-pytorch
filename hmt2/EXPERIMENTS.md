@@ -257,3 +257,10 @@ thinking default differs, unused by raw RULER prompts), so `data/ruler_test/Qwen
 - Training cost on 2 MI210: HMT 0.79K tok/s (17.5 h) vs SWA-8K 1.6K tok/s (8.9 h). Final val LongAlign loss 0.954 (HMT)
   vs 0.986 (SWA-8K); synthetic exact 92/88/79% vs 100/54/21% (8/16/32K).
 - GKA baseline (primed from GDN, 300 steps FT) on the same protocol: 32.9 / 26.9 / 20.1 / 12.1 / 10.3 / 3.7.
+
+### gka_hmt_v22 OOM on 2 GPUs -> 4 GPUs + ZeRO-1 (2026-12-31 16:45), same remedy as kda_hmt_v22
+First attempt (job 1286164, 2 GPUs) OOMed at step 1 in backward: 45.9 GB allocated by PyTorch, ~17 GB of the 64 GB held
+outside the PyTorch allocator by the same process (GPU isolation verified: each job sees only its ROCR_VISIBLE_DEVICES).
+Resubmitted exactly as registered except --zero1 (optimizer-state sharding; identical math) and --summary_mb 4 (summary
+passes in micro-batches of 4; identical math) on 4 GPUs, global batch unchanged. The post-hoc gdn_hmt_v23 job is
+resubmitted with the same two flags on 4 GPUs (its first attempt OOMed the same way).
