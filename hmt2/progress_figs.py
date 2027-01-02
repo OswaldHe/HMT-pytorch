@@ -28,30 +28,37 @@ panels = [("Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", BLUE, "-"), ("
           ("Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT", BLUE, "-"), ("gdn_base_ft", "GDN", ORANGE, "-")]),
           ("Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT", BLUE, "-"), ("kda_base_ft", "KDA", ORANGE, "-")]),
           ("Gated KalmaNet 1.3B", [("gka_hmt_v22", "GKA + HMT", BLUE, "-"), ("gka_base_ft", "GKA", ORANGE, "-")])]
-fig, axes = plt.subplots(1, 5, figsize=(17, 4.1), sharey=True)
-for ax, (title, runs) in zip(axes, panels):
-    for run, lab, col, ls in runs:
-        if run not in R:
-            continue
-        Ls = sorted(int(L) for L in R[run]["scores"])
-        ys = [R[run]["scores"][str(L)]["avg"] for L in Ls]
-        ax.plot(Ls, ys, ls, color=col, lw=2, marker="o", ms=5, label=lab, mec="white", mew=1.0)
-    ax.set_xscale("log", base=2)
-    ticks = [4096, 8192, 16384, 32768, 65536, 131072]
-    ax.set_xticks(ticks, ["4K", "8K", "16K", "32K", "64K", "128K"])
-    ax.minorticks_off()
-    ax.set_ylim(0, 102)
-    ax.set_title(title, fontsize=10)
-    ax.set_xlabel("context length (tokens)")
-    clean(ax)
-    ax.legend(frameon=False, fontsize=8.5, loc="lower left", labelcolor=TXT)
-axes[0].set_ylabel("RULER NIAH accuracy (avg of tasks)")
-fig.suptitle("RULER NIAH on the held-out test split: HMT keeps retrieval beyond the attention window "
-             "(Qwen: vs memory-matched SWA; SSMs: vs the same SSM fine-tuned identically)", x=0.01, ha="left",
-             fontsize=11)
-fig.tight_layout()
-fig.savefig(f"{OUT}/1_ruler_scaling.png", dpi=160)
-plt.close(fig)
+def ruler_fig(panels, path, title=None, w=3.4, h=4.1):
+    fig, axes = plt.subplots(1, len(panels), figsize=(w * len(panels), h), sharey=True)
+    for ax, (ptitle, runs) in zip(axes, panels):
+        for run, lab, col, ls in runs:
+            if run not in R:
+                continue
+            Ls = sorted(int(L) for L in R[run]["scores"])
+            ys = [R[run]["scores"][str(L)]["avg"] for L in Ls]
+            ax.plot(Ls, ys, ls, color=col, lw=2, marker="o", ms=5, label=lab, mec="white", mew=1.0)
+        ax.set_xscale("log", base=2)
+        ticks = [4096, 8192, 16384, 32768, 65536, 131072]
+        ax.set_xticks(ticks, ["4K", "8K", "16K", "32K", "64K", "128K"])
+        ax.minorticks_off()
+        ax.set_ylim(0, 102)
+        ax.set_title(ptitle, fontsize=10)
+        ax.set_xlabel("context length (tokens)")
+        clean(ax)
+        ax.legend(frameon=False, fontsize=8.5, loc="lower left", labelcolor=TXT)
+    axes[0].set_ylabel("RULER NIAH accuracy (avg of tasks)")
+    if title:
+        fig.suptitle(title, x=0.01, ha="left", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=160 if title else 200, bbox_inches=None if title else "tight")
+    plt.close(fig)
+
+
+ruler_fig(panels, f"{OUT}/1_ruler_scaling.png",
+          "RULER NIAH on the held-out test split: HMT keeps retrieval beyond the attention window "
+          "(Qwen: vs memory-matched SWA; SSMs: vs the same SSM fine-tuned identically)")
+# slide version: no title, without the GKA panel
+ruler_fig([p_ for p_ in panels if not p_[0].startswith("Gated KalmaNet")], f"{OUT}/slide_ruler.png", w=3.6)
 
 # ---------------------------------------------------------------- 2. LongBench: with vs without HMT
 def bars(ax, groups, methods, vals, diffs=None, ymax=62):
