@@ -460,3 +460,5 @@ Verdict: no reward hacking, leakage or lexical retrieval; budget-matched trainin
 - v2.4 training health at step 125 (vs v2.2 at step 125): val LongAlign loss 0.961 vs 0.971; PG19 loss 8K/16K/32K
   2.394/2.420/2.443 vs 2.442/2.457/2.487; synth exact 8K/16K/32K 0.958/0.896/0.792 vs 0.938/0.875/0.792. ~107 s/step,
   26.5 GB/GPU on 4 GPUs.
+- v2.4 training done (8h30m, 4 GPUs). Final val vs v2.2 final: LongAlign loss 0.952 vs 0.954; PG19 8K/16K/32K
+  2.392/2.419/2.442 vs 2.436/2.453/2.484; synth exact 8K/16K/32K 0.979/0.896/0.792 vs 0.917/0.875/0.792.
