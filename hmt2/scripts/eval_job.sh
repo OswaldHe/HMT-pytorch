@@ -9,6 +9,8 @@
 #SBATCH -o /home/oswaldhe/hmt_work/logs/slurm/%x-%j.out
 source /home/oswaldhe/HMT-pytorch/hmt2/env.sh
 cd $HMT_ROOT
+# leaked VRAM on some MI210s (see wait_gpus.py): a 4B eval needs ~12 GiB per GPU; wait, then exit cleanly instead of OOMing
+MIN_FREE_GIB=${MIN_FREE_GIB:-14} python hmt2/scripts/wait_gpus.py 600 || exit 3
 BENCH=$1; SPEC=$2; OUT=$3; shift 3
 mkdir -p $OUT
 # number of shards = GPUs in the allocation unless NGPU is given (a default of 4 on a 2-GPU job crashed ranks 2-3)

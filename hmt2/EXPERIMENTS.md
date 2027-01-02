@@ -509,3 +509,51 @@ Goal check after round 1: HMT only ties memory-matched SWA on LongBench; trainin
   check (multi-needle recall with 8 chunks) and a state measurement (v2.4 measured 275 vs SWA-6K 253 MB).
 - Throughput attribution job (4B, 2 GPUs, same seeded samples): v2.2 / no recall / no episodic / no carried state /
   micro_bs 2 / SWA-6K.
+- Checks (2027-01-02 05:00): RULER-dev jobs failed at data load (no 4B dev data dir; the tokenizer is identical to
+  0.8B's -- same vocab, same ids -- so `data/ruler/Qwen__Qwen3.5-4B-Base` is now a symlink, as the test split already
+  was). Measured state (efficiency/q4b_round2.json): L4k_t8 247/261/262/264/276 MB at 8K-128K vs SWA-6K 253 -> up to
+  +9%, outside the round-1 matching rule (<= SWA-6K + 2%). Not registrable as "state-matched to SWA-6K".
+- Smaller settings on the same checkpoint (MB at 8K/16K/32K/64K/128K; SWA-6K 253 flat):
+
+| setting | state | max vs SWA-6K |
+|---|---|---|
+| L3584_t8 | 237/238/244/253/260 | +2.7% (out) |
+| L3584_t6 | 231/233/241/241/251 | -1.0% (in at every length) |
+| L3072_t8 | 213/216/226/237/247 | -2.6% (in) |
+| L4096_t4 | 242/245/241/259/271 | +7.0% (out) |
+
+  With episodic_neighbors=1, t6 = 3 seed chunks and t8 = 4 seeds; RULER multi-value / multi-query need 4 needles, so
+  neighbour-free variants (t6_nb0 = 6 seeds, t8_nb0 = 8 seeds, same token budget) are also in the dev sweep.
+- Training throughput. tput job (2 GPUs, same seeded samples; 5 steps, steps 2-5 averaged): v2.2 119.7 s/step,
+  no episodic 109.0 (-9%); "nocarry" gave bit-identical losses to v2.2 (flag has no effect on the 4B path) and the
+  norecall config asserted (episodic recall reuses the summary query) -- its torchrun teardown left VRAM leaked on c02
+  (c02 gpu2/3 now 5 GiB free; mbs2 / swa6k configs then OOMed on foreign memory). Lesson recorded: never launch
+  configs that can crash under torchrun on this cluster.
+- Phase profile (new `--profile_step`, synchronising timers; 1 GPU on c00, 2 samples / 28.3K tokens, v2.2):
+  forward 6.77 s = summaries 1.78 (26%) + segments 3.39 (50%) + final segment 1.06 (16%) + episodic/probe 0.20 +
+  loss 0.28; backward (incl. checkpoint recompute) 15.1 s; step 21.9 s = 1294 tok/s. SWA-6K on the same samples:
+  13.4 s (fwd 3.7, bwd 9.7) = 2111 tok/s -> HMT costs 1.63x SWA per token on one GPU. Kernels: GEMMs 57% of GPU
+  time, dtype copies/casts ~14%, GDN ~12%, flash attention ~6%; CPU time ~= GPU time (launch-heavy).
+- The production runs were far slower per GPU than this: v2.2 (2 GPUs, c01) 789 tok/s = 394/GPU (3.3x below one GPU),
+  SWA-6K (2 GPUs, c02) 1603 = 800/GPU (2.6x below). A 2-process profile on the same node (c00) is queued to separate
+  DDP/RCCL overhead from node/CPU placement.
+- Dev sweep, state-feasible settings (dev_small / dev2): L3584_t6 50.17 / 44.93, L3072_t8 47.94 / (running).
+  Shorter final segments lose the gain (dev2 4-8K bucket: L3584_t6 42.2 vs L4k_t8 47.2; L3k_t16 earlier 47.89 on
+  dev_small): the 4096-token segment reads <=4K prompts whole and keeps more recency for 4-8K prompts. The
+  neighbour-free t6/t8 variants (same 3-3.5K segments) were cancelled before running.
+- State breakdown (new hmt2/state_breakdown.py, live CUDA tensors after prefill + final segment, 4B, MB at 8K / 128K):
+  SWA-6K = KV 201.3 + recurrent/conv 51.9. L4k_t8 = KV 160.8/165.0 + recurrent 51.9 + episodic index (int8 probe
+  keys) 0.7/24.6 + **33.6 MB of probe query-pass capture buffers** (bf16 q of all heads of the 8 probe layers for the
+  512-token query pass) pinned by the 64-token query views kept in `probe_queries()`'s return value / `probe.last` --
+  not needed after chunk selection, held through decoding in evals too. (The carrier's states share storage with the
+  decode cache: no duplicate.) Fix: `probe_queries()` returns compact clones and drops the capture buffers
+  (state definition v3; memory only). Output check: v2.2 on e_dev2 re-run with the fix: short-answer tasks 328/333
+  predictions identical, long summaries (gov_report / multi_news) drift as usual for greedy bf16 decoding; AVG
+  44.88 -> 45.03 (run-to-run nondeterminism ~0.15). All arms re-measured with the fixed code (efficiency/*.json;
+  the v2-definition files are kept as *_statedef2.json).
+- Multi-process slowdown: 2-process DDP profile on c00 (same code, 2 samples/rank): forward 26.4 s vs 6.8 s alone,
+  i.e. every phase ~3.4-4x slower per token *without any communication*. Kernel table: identical GEMM call count
+  (52,963) but 4.7x longer per call (Tensile MT128x96x64 5.99 vs 0.83 ms), while GDN Triton kernels (2.86 vs 2.87
+  ms/call), copies and elementwise ops are unchanged -> compute-bound kernels slow down when >1 GPU on the node is
+  busy (suspect clock/power throttling). Diagnostic job queued (2 independent processes vs DDP vs allocator / OMP
+  settings, with rocm-smi clock / power / temperature sampling).

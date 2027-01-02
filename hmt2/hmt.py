@@ -21,14 +21,34 @@ v2 options (all off == the paper's algorithm):
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import random
+import time
 from dataclasses import dataclass, asdict
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
+
+PROF = None  # {phase: [seconds, calls]} while train.py --profile_step times one step (synchronising timers); else off
+
+
+@contextlib.contextmanager
+def _ph(name):
+    if PROF is None:
+        yield
+        return
+    torch.cuda.synchronize()
+    t = time.time()
+    try:
+        yield
+    finally:
+        torch.cuda.synchronize()
+        r = PROF.setdefault(name, [0.0, 0])
+        r[0] += time.time() - t
+        r[1] += 1
 
 
 @dataclass
@@ -265,7 +285,12 @@ class HMT(nn.Module):
                 self.probe.mode = None
         missing = [li for li in range(self.probe.n) if li not in self.probe.buf]
         assert not missing, f"probe captured no queries for layers {missing}"
-        return [self.probe.buf[li][0, -cfg.episodic_attn_q:] for li in range(self.probe.n)]
+        # compact copies of the last n queries, then drop the capture buffers (the whole probe pass's q of every probe
+        # layer: 33.6 MB at 4B) -- views would pin them until the next call, i.e. through decoding (found 2027-01-02
+        # by state_breakdown.py; memory only, identical scores and outputs)
+        Qs = [self.probe.buf[li][0, -cfg.episodic_attn_q:].clone() for li in range(self.probe.n)]
+        self.probe.buf = {}
+        return Qs
 
     def episodic(self, emb, S_last, keys, s_last, evidence=None, p_end=None, akeys=None):
         """keys: [B, s_last, de] token keys of all past tokens.  Returns (raw_prefix, aux, loss)."""
@@ -393,7 +418,8 @@ class HMT(nn.Module):
         B = emb.shape[0]
         n_seg = len(bounds)
         m = max(cfg.num_mem, 1)
-        S = self.summaries(emb, bounds, mb=getattr(self, "summary_mb", 16))
+        with _ph("fwd/summaries"):
+            S = self.summaries(emb, bounds, mb=getattr(self, "summary_mb", 16))
         if self.carrier is not None:
             self.carrier.reset()
         cache, hid, keys = [], [], []
@@ -410,8 +436,9 @@ class HMT(nn.Module):
                     extra_loss.append(cfg.recall_loss * rl)
             raw_prefix = None
             if last and cfg.episodic_topk > 0 and i > 0:
-                raw_prefix, ep_aux, ep_loss = self.episodic(emb, S[:, -1], torch.cat(keys, 1) if keys else None, s,
-                                                            evidence, p_end, akeys)
+                with _ph("fwd/episodic"):
+                    raw_prefix, ep_aux, ep_loss = self.episodic(emb, S[:, -1], torch.cat(keys, 1) if keys else None,
+                                                                s, evidence, p_end, akeys)
                 aux.update(ep_aux)
                 if ep_loss is not None and self.training and cfg.episodic_loss > 0:
                     extra_loss.append(cfg.episodic_loss * ep_loss)
@@ -426,7 +453,8 @@ class HMT(nn.Module):
                 self.probe.buf = {}
                 self.probe.mode = "k"
             try:
-                h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw(inp, pre, last))
+                with _ph("fwd/segment_last" if last else "fwd/segment"):
+                    h, _ = self.bb.hidden(inputs_embeds=inp, **self._ckw(inp, pre, last))
             finally:
                 if self.probe is not None:
                     self.probe.mode = None
@@ -464,7 +492,8 @@ class HMT(nn.Module):
         emb = self.bb.embed(input_ids)
         H, aux, extra = self._run(emb, bounds, evidence, rec_target,
                                   p_end=prompt_len if prompt_len is not None else T)
-        loss, ntok, ncor = shifted_lm_loss(H, labels, self.bb.lm_head.weight)
+        with _ph("fwd/loss"):
+            loss, ntok, ncor = shifted_lm_loss(H, labels, self.bb.lm_head.weight)
         out = {"lm_loss": loss.detach(), "ntok": ntok, "ncor": ncor, "n_seg": len(bounds)}
         for x in extra:
             loss = loss + x
@@ -501,6 +530,7 @@ class HMT(nn.Module):
         Tq = self.sum_prompt.to(dt)[None]
         S = torch.zeros(B, n_seg - 1, self.d, device=dev, dtype=dt) if cfg.recall else None
         if cfg.recall:
+          with _ph("fwd/summaries"):
             if mids:
                 xs = torch.stack([embs[b][bl[b][i][0]:bl[b][i][0] + j_half] for b in range(B) for i in mids])
                 h, _ = self.bb.hidden(inputs_embeds=torch.cat([Tq.expand(xs.shape[0], 1, -1), xs, Tq.expand(xs.shape[0], 1, -1)], 1))

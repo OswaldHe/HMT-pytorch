@@ -59,6 +59,8 @@ def parse():
     p.add_argument("--swa_window", type=int, default=0, help="base mode: sliding-window attention baseline (window)")
     p.add_argument("--micro_bs", type=int, default=1, help="HMT: max samples per segment-synchronous micro-batch")
     p.add_argument("--micro_tokens", type=int, default=49152, help="HMT: max tokens per micro-batch")
+    p.add_argument("--profile_step", type=int, default=0,
+                   help="timing only: phase timers (synchronising) at this step, a kernel profile at the next one")
     for f in fields(HMTConfig):
         p.add_argument(f"--hmt.{f.name}", dest=f"hmt__{f.name}", type=type(f.default) if not isinstance(f.default, bool) else (lambda s: s.lower() in ("1", "true", "yes")), default=f.default)
     return p.parse_args()
@@ -312,17 +314,37 @@ def main():
             mbs = micro_batches(preps, cfg, args)
         else:
             mbs = [[s] for s in mine]
+        timing = args.profile_step and step + 1 == args.profile_step
+        kprof = None
+        if timing:
+            import hmt2.hmt as hmt_mod
+            hmt_mod.PROF = {}
+            ph_t = {"fwd_total": 0.0, "bwd_total": 0.0}
+        if args.profile_step and step + 1 == args.profile_step + 1 and rank == 0:
+            from torch.profiler import profile, ProfilerActivity
+            kprof = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA])
+            kprof.__enter__()
         for j, mb in enumerate(mbs):
             sync = j == len(mbs) - 1
             ctx = dmodel.no_sync() if not sync else _null()
             with ctx:
+                if timing:
+                    torch.cuda.synchronize()
+                    t_f = time.time()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     if args.mode == "hmt":
                         out = dmodel(samples=mb)
                     else:
                         out = forward_sample(dmodel, mb[0], args, cfg, device, stage1)
                         out["lm_losses"] = [out["lm_loss"]]
+                if timing:
+                    torch.cuda.synchronize()
+                    t_b = time.time()
+                    ph_t["fwd_total"] += t_b - t_f
                 (out["loss"] * (len(mb) / len(mine))).backward()
+                if timing:
+                    torch.cuda.synchronize()
+                    ph_t["bwd_total"] += time.time() - t_b
             for d, l in zip(mb, out["lm_losses"]):
                 ti = types.index(d["type"])
                 acc[ti, 0] += float(l)
@@ -336,6 +358,24 @@ def main():
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip)
         opt.step()
         opt.zero_grad(set_to_none=True)
+        if timing:
+            import hmt2.hmt as hmt_mod
+            ph_t.update({k: round(v[0], 3) for k, v in (hmt_mod.PROF or {}).items()})
+            ph_t["calls"] = {k: v[1] for k, v in (hmt_mod.PROF or {}).items()}
+            ph_t["tokens"] = sum(len(d["ids"]) for mb in mbs for d in mb)
+            hmt_mod.PROF = None
+            print(f"PROFILE rank{rank} step{step + 1} " + json.dumps(ph_t), flush=True)
+        if kprof is not None:
+            torch.cuda.synchronize()
+            kprof.__exit__(None, None, None)
+            ka = kprof.key_averages()
+            for key in ("self_device_time_total", "self_cuda_time_total", "device_time_total", "cuda_time_total"):
+                try:
+                    print("KPROFILE " + key + "\n" + ka.table(sort_by=key, row_limit=45, max_name_column_width=80),
+                          flush=True)
+                    break
+                except Exception as e:  # key names differ across torch versions
+                    print("KPROFILE sort key", key, "unavailable:", e, flush=True)
         if (step + 1) % args.log_every == 0 or step == 0:
             dist.all_reduce(acc)
             dist.all_reduce(aux_acc)
