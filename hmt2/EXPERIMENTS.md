@@ -477,3 +477,12 @@ Verdict: no reward hacking, leakage or lexical retrieval; budget-matched trainin
   [-2.01,+1.41]: the LongBench v1 win (+1.44) did not replicate. 4B full attention e_test 56.06 (HMT -5.15).
 - Round-1 conclusion: HMT v2.2 clearly beats memory-matched SWA (Qwen 0.8B/4B) and the SSM itself (GDN/KDA/GKA) on
   RULER beyond the window; on LongBench it ties memory-matched SWA and trails larger-state SWA / full attention at 4B.
+
+### Review #7 (final claims, subagent, 2027-01-02) and responses
+No blockers; pre-registration and e_confirm freeze verified (split committed with the four jobs in 44a05cb at 15:34:58,
+one run per model, first e_confirm output 01:35:50 on 01-02). Fixed in report_header.md: added the 0.8B lite - SWA-8K
+8K loss (-7.4) and the 4B RULER full-attention losses at every length; stated that GDN+HMT holds 3.0-3.6x GDN's state
+(KDA/GKA unmeasured); 4K ties labelled as ties; SWA-8K 24-34% more state; speed/peak cost vs SWA listed as a loss;
+v2.4 secondary comparisons (vs v2.2, vs SWA-8K) and the missing pass threshold stated; e_confirm overlap wording
+narrowed (shared passages in 2wikimqa/repobench-p); 228->238 MB typo; SWA-16K 221 MB; v2.3-never-trained and
+timestamp disclosures; "—" for the absent e_confirm category.

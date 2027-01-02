@@ -158,7 +158,7 @@ PANELS = [  # (backbone, title, [(run, label, role)])
     ("q08", "Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", "hmt"),
                              ("q08_swa8k_ft", "SWA-8K (state >= lite up to 64K)", "base"),
                              ("q08_base_ft_full", "full attention (reference)", "ref")]),
-    # 4B: SWA-6K 253 MB flat vs HMT v2.2 228-258 MB (+1.7% at 128K).
+    # 4B: SWA-6K 253 MB flat vs HMT v2.2 238-258 MB (+1.7% at 128K).
     ("q4b", "Qwen3.5-4B (LoRA, 25/task)", [("q4b_hmt_v22", "HMT v2.2", "hmt"),
                                            ("q4b_swa6k_ft", "SWA-6K (state-matched)", "base"),
                                            ("q4b_base_ft", "full attention (reference)", "ref")]),
@@ -277,7 +277,9 @@ def main():
                "| model | " + " | ".join(LB_CATS) + " | avg |" + "".join(f" {b} words |" for b in bk),
                "|---|" + "---|" * (len(LB_CATS) + 1 + len(bk))]
         for name, v in lb.items():
-            md.append(f"| {disp(name)} | " + " | ".join(f"{v['categories'].get(c, float('nan')):.2f}" for c in LB_CATS)
+            md.append(f"| {disp(name)} | " + " | ".join(
+                      (f"{v['categories'][c]:.2f}" if c in v['categories'] and v['categories'][c] == v['categories'][c]
+                       else "—") for c in LB_CATS)
                       + f" | {v['avg']:.2f} |" + "".join(f" {v.get('buckets', {}).get(b, float('nan')):.2f} |" for b in bk))
         items = {n: lb_item_scores(os.path.join(RES, sub, n), v1) for n in lb}
         hm = [n for n in lb if "hmt" in n]
