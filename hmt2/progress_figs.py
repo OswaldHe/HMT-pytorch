@@ -28,7 +28,16 @@ panels = [("Qwen3.5-0.8B", [("q08_hmt_v22_lite", "HMT v2.2-lite", BLUE, "-"), ("
           ("Gated DeltaNet 1.3B", [("gdn_hmt_v22", "GDN + HMT", BLUE, "-"), ("gdn_base_ft", "GDN", ORANGE, "-")]),
           ("Kimi Delta Attention 1.3B", [("kda_hmt_v22", "KDA + HMT", BLUE, "-"), ("kda_base_ft", "KDA", ORANGE, "-")]),
           ("Gated KalmaNet 1.3B", [("gka_hmt_v22", "GKA + HMT", BLUE, "-"), ("gka_base_ft", "GKA", ORANGE, "-")])]
-def ruler_fig(panels, path, title=None, w=3.4, h=4.1):
+HF = {  # Hugging Face checkpoints each panel's models start from (baseline and HMT share the checkpoint)
+    "Qwen3.5-0.8B": "Qwen/Qwen3.5-0.8B-Base",
+    "Qwen3.5-4B": "Qwen/Qwen3.5-4B-Base",
+    "Gated DeltaNet 1.3B": "m-a-p/1.3B-100B-GatedDeltaNet-pure",
+    "Kimi Delta Attention 1.3B": "openeurollm/kda-sigmoid-1.3B-100B",
+    "Gated KalmaNet 1.3B": "converted from GDN-1.3B (no public ckpt)",
+}
+
+
+def ruler_fig(panels, path, title=None, w=3.4, h=4.3):
     fig, axes = plt.subplots(1, len(panels), figsize=(w * len(panels), h), sharey=True)
     for ax, (ptitle, runs) in zip(axes, panels):
         for run, lab, col, ls in runs:
@@ -42,7 +51,9 @@ def ruler_fig(panels, path, title=None, w=3.4, h=4.1):
         ax.set_xticks(ticks, ["4K", "8K", "16K", "32K", "64K", "128K"])
         ax.minorticks_off()
         ax.set_ylim(0, 102)
-        ax.set_title(ptitle, fontsize=10)
+        ax.set_title(ptitle, fontsize=10, pad=17)
+        ax.text(0.5, 1.012, HF.get(ptitle, ""), transform=ax.transAxes, ha="center", va="bottom", fontsize=7.8,
+                color=TXT2, family="DejaVu Sans Mono")
         ax.set_xlabel("context length (tokens)")
         clean(ax)
         ax.legend(frameon=False, fontsize=8.5, loc="lower left", labelcolor=TXT)
