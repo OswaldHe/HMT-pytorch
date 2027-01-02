@@ -486,3 +486,26 @@ one run per model, first e_confirm output 01:35:50 on 01-02). Fixed in report_he
 v2.4 secondary comparisons (vs v2.2, vs SWA-8K) and the missing pass threshold stated; e_confirm overlap wording
 narrowed (shared passages in 2wikimqa/repobench-p); 228->238 MB typo; SWA-16K 221 MB; v2.3-never-trained and
 timestamp disclosures; "—" for the absent e_confirm category.
+
+## Round 2 (2027-01-02): LongBench at matched memory, training throughput
+Goal check after round 1: HMT only ties memory-matched SWA on LongBench; training speed not yet optimized.
+- New frozen splits before any round-2 experiment (commit 2d2b39d): e_confirm2 (539 fresh dev-pool items, 9 tasks,
+  acceptance only) and e_dev2 (398 items, tuning). Tuning = dev_small + dev2 (731 items).
+- New opt-in inference policy `fit_len` (prompt <= fit_len tokens read as one segment; budget-neutral at 5120).
+- Dev sweep, 4B, inference-only on the q4b_hmt_v22 checkpoint (same ~5.1K-token final attention context):
+
+| variant | dev_small | dev2 | dev2 buckets <4K / 4-8K / >=8K |
+|---|---|---|---|
+| v2.2 (2K seg, 24 chunks) | 49.70 | 44.88 | 57.1 / 43.8 / 36.2 |
+| fit5k | 48.82 | 45.65 | 60.7 / 43.8 / 36.2 |
+| L4k_t8 (4K seg, 8 chunks) | 50.78 | 48.29 | 61.2 / 47.2 / 39.2 |
+| fit5k + L4k_t8 | 50.84 | 48.20 | 61.0 / 47.2 / 39.2 |
+| SWA-6K | 48.43 | 45.43 | 60.0 / 47.4 / 31.9 |
+| SWA-8K | 51.40 | 48.71 | 60.3 / 52.5 / 38.5 |
+
+  fit5k is inconsistent (dev_small -0.9, dev2 +0.8) -> dropped. L4k_t8 on the v2.2 checkpoint is consistently better
+  (+1.1 / +3.4 vs v2.2; +2.4 / +2.9 vs SWA-6K; -0.6 / -0.4 vs SWA-8K). Unlike v2.4 (same inference setting but
+  *trained* that way, failed), this keeps the 24-chunk-trained checkpoint. Before registering it: RULER dev-split
+  check (multi-needle recall with 8 chunks) and a state measurement (v2.4 measured 275 vs SWA-6K 253 MB).
+- Throughput attribution job (4B, 2 GPUs, same seeded samples): v2.2 / no recall / no episodic / no carried state /
+  micro_bs 2 / SWA-6K.
