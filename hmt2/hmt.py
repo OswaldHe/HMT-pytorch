@@ -53,6 +53,9 @@ class HMTConfig:
     episodic_heads: int = 1      # query/key heads; a chunk's score is the max over heads and its tokens
     episodic_neighbors: int = 0  # also re-read the next n chunks after each selected chunk (needles across boundaries)
     episodic_prev: int = 0       # also re-read the previous n chunks (context that precedes a match, e.g. its header)
+    fit_len: int = 0             # inference only: a prompt of <= fit_len tokens is read as ONE segment (exact attention,
+                                 # no compression). Budget-neutral when fit_len <= the final segment's normal attention
+                                 # context (segment_len + re-read tokens + memory). 0 = off (v2.2 behaviour).
     episodic_merge: bool = False # contiguous selected chunks form one span with a single separator
     episodic_attn: int = 0       # >0: select chunks with the backbone's own q/k (last n attention layers), see probe.py
     episodic_attn_q: int = 64    # queries = last n prompt tokens
@@ -641,6 +644,7 @@ class HMT(nn.Module):
         """Process all but the last segment; return the final segment's input embeddings for decoding."""
         cfg = self.cfg
         B, T = input_ids.shape
-        bounds = segment_bounds(T, T, cfg.segment_len, cfg.min_first_seg)
+        L = T if 0 < T <= cfg.fit_len else cfg.segment_len
+        bounds = segment_bounds(T, T, L, cfg.min_first_seg)
         emb = LazyEmb(self.bb, input_ids)
         return self._run(emb, bounds, final=False, p_end=T)
