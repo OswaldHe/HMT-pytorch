@@ -211,16 +211,28 @@ def _decode_one(bb, max_new_tokens, pkv, nxt, eos_ids, stop_ids):
     return out
 
 
+def _src_md5():
+    import hashlib
+    d = os.path.dirname(os.path.abspath(__file__))
+    return {f: hashlib.md5(open(os.path.join(d, f), "rb").read()).hexdigest()[:12]
+            for f in ("hmt.py", "probe.py", "state.py", "infer.py") if os.path.exists(os.path.join(d, f))}
+
+
+_SRC_MD5 = _src_md5()  # at import: what this process actually runs
+
+
 def run_meta(model):
     """Provenance for result directories: git commit + resolved model config."""
     try:
         sha = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
                              capture_output=True, text=True).stdout.strip()
+        # pathspec "." = this directory (hmt2/); the old "hmt2" resolved to hmt2/hmt2 and never saw a change (review
+        # 2027-01-02 #4). Also record content hashes of the algorithm files as loaded.
         dirty = bool(subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "status", "--porcelain",
-                                     "hmt2"], capture_output=True, text=True).stdout.strip())
+                                     "--", "."], capture_output=True, text=True).stdout.strip())
     except Exception:
         sha, dirty = "unknown", None
-    return {"git": sha, "dirty": dirty, **model.resolved}
+    return {"git": sha, "dirty": dirty, "src_md5": _SRC_MD5, **model.resolved}
 
 
 def middle_truncate(ids, max_len):

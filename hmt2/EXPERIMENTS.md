@@ -558,8 +558,20 @@ Goal check after round 1: HMT only ties memory-matched SWA on LongBench; trainin
   busy (suspect clock/power throttling). Diagnostic job queued (2 independent processes vs DDP vs allocator / OMP
   settings, with rocm-smi clock / power / temperature sampling).
 - e_confirm2 acceptance (pre-registered 12791bc; each arm evaluated once): q4b_hmt_v22_L4k 42.87, q4b_hmt_v22 42.84,
-  q4b_swa6k_ft 45.30 (SWA-8K pending at writing). Primary L4k - SWA-6K = -2.43 [-4.87, +0.01] (10k resamples) ->
-  'tie' under the pre-registered rule, negative point estimate; 4-8K -4.83 [-9.52, -0.28], >=8K -4.99 [-9.31, -0.72].
+  q4b_swa6k_ft 45.30 (SWA-8K pending at writing). [CORRECTED after the round-2 review: the first numbers here came
+  from an ad-hoc script; report.py's task-stratified bootstrap (10k resamples, seed 0) is the registered method.]
+  Primary L4k - SWA-6K = -2.43 [-4.91, -0.01] -> 'worse' under the pre-registered rule (upper bound -0.01, on the
+  boundary within Monte Carlo error: +0.001 at 200k resamples, reviewer). Buckets <4K +2.55 [-1.03, +6.04], 4-8K -4.83
+  [-9.33, -0.26], >=8K -4.99 [-9.21, -0.74]. Secondaries: L4k - v2.2 +0.03 [-2.25, +2.34]; L4k - SWA-8K -5.53 [-8.18,
+  -2.95]. RULER dev (25 / task, promised "whatever it shows"; finished 07:26, after the registration at 06:48 --
+  registration did not wait for it): L4k 99.0 / 96.0 / 88.4 / 88.9 at 4K / 16K / 64K / 128K vs v2.2 98.6 / 98.1 / 98.1 /
+  92.5 (multi-value 64K 41 vs 86).
+  Headline v2.2 on e_confirm2 (fourth LongBench reading): v2.2 - SWA-6K = -2.47 [-5.43, +0.45] (<4K +4.52 [+0.82,
+  +8.30], 4-8K -7.69 [-13.36, -2.24], >=8K -4.18 [-9.44, +1.00]); v2.2 - SWA-8K -5.56 [-8.47, -2.78]. The four
+  LongBench readings of v2.2 - SWA-6K are now +0.77, -1.04, -0.10, -2.47: ties to trails, with a consistent 4-8K loss.
+  Exploratory pooled view (not pre-registered; (split, task)-stratified, 10k) over e_test + e_confirm + e_confirm2,
+  2020 items: -1.15 [-2.61, +0.32]; <4K +0.52 [-1.54, +2.53]; 4-8K -4.15 [-6.78, -1.57]; >=8K +0.07 [-2.91, +2.97].
+  The same pattern is on the tuning splits (dev_small + e_dev2, v2.2 - SWA-6K: <4K -1.70, 4-8K -3.18, >=8K +4.24).
   Per task: passage_retrieval -13.3, passage_count -8.3, hotpotqa -6.7, 2wikimqa -4.8 (fewer re-read chunks hurt
   evidence retrieval), samsum +8.6, gov_report +2.1. The dev gain (+2.4 / +2.9) did not replicate: selection noise over
   ~8 settings on 731 tuning items. Candidate NOT adopted. Across the three LongBench-E splits v2.2 - SWA-6K is
@@ -578,3 +590,37 @@ Goal check after round 1: HMT only ties memory-matched SWA on LongBench; trainin
   vs q4b_hmt_v22: non-inferior if (a) RULER dev average over 16K / 64K / 128K is within 2.0 points of v2.2's (98.1 /
   98.1 / 92.5 -> 96.2) and (b) the paired LongBench-E difference (fast - v2.2) on dev_small + e_dev2 (731 items) has a
   95% CI lower bound > -2.0. Wall-clock and GPU-hours reported either way; headline models unchanged.
+- Multi-process slowdown: cause found (ddp_diag_job.sh, c00, 2 GPUs, same samples, 2 steps):
+  A two independent single-GPU processes at once: 1294 / 1305 tok/s each (= alone); rocm-smi: 1700 MHz, 270-290 W,
+    junction <= 87 C -> no clock / power / thermal throttling.
+  B DDP, default allocator (PYTORCH_CUDA_ALLOC_CONF unset): 2517 tok/s total = 1259 per GPU; forward 7.9 s.
+  C DDP, expandable_segments:True (the setting every training script used), OMP_NUM_THREADS=8: 838 tok/s total
+    (= the original 2-process profile, 838); forward 26 s.
+  B and C have identical losses and grad norm (6.588): expandable_segments + multi-process RCCL on this ROCm stack
+  makes every GEMM ~5-7x slower; the default allocator removes it. Math-identical 3.0x for multi-GPU training (all
+  arms: the SWA / full-attention baselines were trained with the same setting). Peak memory 26.85 vs 26.75 GB.
+- e_confirm2, last arm: q4b_swa8k_ft 48.40 (buckets 52.12 / 51.80 / 41.30).
+
+## Round 3: memory-matched re-read (v2.5) -- declared 2027-01-02 ~09:50, before any v2.5 result
+
+- Review of round 2 (subagent, after the round-2 changes): no lexical retrieval, no decision after e_confirm2, no
+  baseline shopping. Fixed here: primary label ('worse', report.py numbers, see above); candidate RULER dev reported;
+  provenance dirty flag (infer.py ran `git status -- hmt2` from inside hmt2/ = hmt2/hmt2, always clean; now `-- .` plus
+  md5 of hmt.py / probe.py / state.py / infer.py at import); v2.2's state is not "11-25% below SWA-6K" in the worst
+  case (measured on random ids, content-dependent, v2.2 measured 239 vs 253 MB at 32K in two runs); docs to update.
+- Finding behind v2.5: v2.2 takes ceil(24 / 2) = 12 seeds + their next chunks; adjacent selections overlap, so it
+  re-reads 17 / 18 / 20 chunks at 8K / 20K / 64K (test_budget.py, fixed inputs): the final pass is 4.3-4.7K tokens,
+  ~70-75% of the state SWA-6K holds. The measured state therefore depends on the text, and the 4-8K bucket -- where
+  the re-read covers only part of the earlier context -- is where v2.2 loses (dev -3.18; held-out pooled -4.15).
+- v2.5 = HMTConfig.episodic_budget: seeds in score order, each with its neighbour, until final-pass KV (memory + re-read
+  chunks with one separator each + sensory + final-segment prompt tokens) + probe key index + probe queries + memory
+  cache = 6144 tokens of this backbone's attention KV (32768 B / token for Qwen3.5-4B, checked against the config).
+  State <= SWA-6K at every length by construction, independent of the text. No tuned value (6144 = the fairness
+  criterion). tests/test_budget.py (GPU, 4B v2.2 checkpoint): budget off is bit-identical to 8d9fa99 (reference dump
+  from a worktree of 8d9fa99); with 6144: 30 / 30 / 27 / 24 chunks at 8K / 20K / 64K / 128K, KV-equivalent 6073 / 6054 /
+  6062 / 6105 <= 6144.
+- Two specs, one carried (rule in preregistered.json `_note_q4b_hmt_v25`): q4b_hmt_v25 (trained with the budget, fast
+  recipe) and q4b_hmt_v22_b6144 (inference only). Acceptance: pooled e_test + e_confirm + e_confirm2 vs SWA-6K,
+  (split, task)-stratified bootstrap. Reviewer after the iteration.
+- Infrastructure: scripts/pool_job.sh (one 4-GPU allocation: training on the 2 GPUs with the most free memory, the
+  others run a file queue, scripts/enqueue.sh), scripts/train_then_eval.sh.

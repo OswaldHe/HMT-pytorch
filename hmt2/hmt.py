@@ -80,6 +80,14 @@ class HMTConfig:
                                  # no compression). Budget-neutral when fit_len <= the final segment's normal attention
                                  # context (segment_len + re-read tokens + memory). 0 = off (v2.2 behaviour).
     episodic_merge: bool = False # contiguous selected chunks form one span with a single separator
+    episodic_budget: int = 0     # >0: memory-matched re-read (v2.5). Seeds are taken in score order, each with its
+                                 # neighbours / prev chunks, until the final pass's KV (memory + re-read chunks with one
+                                 # separator each + sensory + final-segment prompt tokens) plus the probe key index, the
+                                 # probe queries and the memory cache reach episodic_budget tokens of attention KV (bytes
+                                 # of this backbone's full-attention layers). 6144 = the state of SWA-6K, so HMT's state
+                                 # <= SWA-6K's at every length by construction, independent of the text. episodic_topk
+                                 # is then only the on/off switch. v2.2 instead takes ceil(topk / (1 + nb + pv)) seeds,
+                                 # whose union shrinks when selections are adjacent (12..24 chunks at topk 24).
     episodic_attn: int = 0       # >0: select chunks with the backbone's own q/k (last n attention layers), see probe.py
     episodic_attn_q: int = 64    # queries = last n prompt tokens
     episodic_attn_ctx: int = 512 # context of the query probe pass
@@ -296,7 +304,7 @@ class HMT(nn.Module):
         self.probe.buf = {}
         return Qs
 
-    def episodic(self, emb, S_last, keys, s_last, evidence=None, p_end=None, akeys=None):
+    def episodic(self, emb, S_last, keys, s_last, evidence=None, p_end=None, akeys=None, fixed_tokens=0, mem_bytes=0):
         """keys: [B, s_last, de] token keys of all past tokens.  Returns (raw_prefix, aux, loss)."""
         cfg = self.cfg
         B = emb.shape[0]
@@ -314,6 +322,7 @@ class HMT(nn.Module):
                 sc = F.pad(sc, (0, pad), value=float("-inf"))
             ch = sc.view(B, n_ch, c).max(-1).values  # [B, n_ch]
         sel = ch
+        Qs = None
         if self.probe is not None and akeys is not None:
             pe = p_end if p_end is not None else emb.shape[1]
             with torch.no_grad():
@@ -330,6 +339,10 @@ class HMT(nn.Module):
                 loss = -lp[0, tgt].mean()
                 aux["ep_loss"] = loss.detach()
         nb, pv = cfg.episodic_neighbors, cfg.episodic_prev
+        if cfg.episodic_budget > 0:
+            top = self._budget_select(sel[0][:n_ch], n_ch, s_last, tgt, fixed_tokens, mem_bytes, akeys, Qs, aux)
+            aux["ep_chunks"] = top
+            return self._reread(emb, top, s_last), aux, loss
         k = min(max(1, -(-cfg.episodic_topk // (1 + nb + pv))), n_ch)  # seeds; neighbours fill the rest of the budget
         top = sel[0][:n_ch].topk(k).indices.tolist()
         if tgt:
@@ -346,7 +359,68 @@ class HMT(nn.Module):
             top = top + [t + j for t in top for j in range(1, nb + 1) if t + j < n_ch] \
                 + [t - j for t in top for j in range(1, pv + 1) if t - j >= 0]
         top = sorted(set(top))
+        aux["ep_chunks"] = top
+        return self._reread(emb, top, s_last), aux, loss
+
+    def _kv_bytes_per_token(self):
+        """Bytes of attention KV one token occupies in this backbone's cache (full-attention layers only)."""
+        if getattr(self, "_kvb", None) is None:
+            kvb = 0
+            for mod in self.bb.lm.modules():
+                if type(mod).__name__ == "Qwen3_5Attention":
+                    tc = getattr(mod.config, "text_config", mod.config)
+                    kvb += 2 * tc.num_key_value_heads * mod.head_dim * self.bb.embed_tokens.weight.element_size()
+            self._kvb = kvb
+        return self._kvb
+
+    @staticmethod
+    def _nbytes(x):
+        if x is None:
+            return 0
+        if isinstance(x, (list, tuple)):
+            return sum(HMT._nbytes(y) for y in x)
+        return x.numel() * x.element_size()
+
+    def _budget_select(self, sc, n_ch, s_last, tgt, fixed_tokens, mem_bytes, akeys, Qs, aux):
+        """Memory-matched chunk selection (episodic_budget): greedy in score order under a byte budget."""
+        cfg = self.cfg
+        c, nb, pv = cfg.episodic_chunk, cfg.episodic_neighbors, cfg.episodic_prev
+        kvb = self._kv_bytes_per_token()
+        assert kvb > 0, "episodic_budget needs a backbone with attention KV (hybrid / transformer)"
+        over = self._nbytes(akeys) + self._nbytes(Qs) + mem_bytes  # index + queries + memory cache, in KV tokens
+        left0 = cfg.episodic_budget - fixed_tokens - -(-over // kvb) - 1  # 1 = the separator re-read even if empty
+
+        def fill(order):
+            left, chosen = left0, set()
+            for t in order:
+                if left < 2:
+                    break
+                new = [t] + [t + j for j in range(1, nb + 1) if t + j < n_ch] + \
+                    [t - j for j in range(1, pv + 1) if t - j >= 0]
+                new = [x for x in dict.fromkeys(new) if x not in chosen]
+                cost = sum(min(c, s_last - x * c) + 1 for x in new)  # tokens + one separator per chunk (upper bound)
+                if new and cost <= left:
+                    chosen.update(new)
+                    left -= cost
+            return chosen
+
+        order = sc.argsort(descending=True).tolist()
+        chosen = fill(order)
+        if tgt:
+            aux["ep_hit"] = torch.tensor(float(all(t in chosen for t in tgt)), device=sc.device)
+            if self.training and random.random() < cfg.episodic_tf:
+                chosen = fill(list(tgt) + [t for t in order if t not in tgt])
+        aux["ep_budget_tok"] = torch.tensor(float(left0), device=sc.device)
+        aux["ep_n"] = torch.tensor(float(len(chosen)), device=sc.device)
+        return sorted(chosen)
+
+    def _reread(self, emb, top, s_last):
+        cfg = self.cfg
+        B = emb.shape[0]
+        c = cfg.episodic_chunk
         sep = self.ep_sep.to(emb.dtype)[None].expand(B, 1, -1)
+        if not top:
+            return sep
         pieces = []
         if cfg.episodic_merge:
             runs, cur = [], [top[0]]
@@ -362,8 +436,7 @@ class HMT(nn.Module):
         else:
             for t in top:
                 pieces += [sep, emb[:, t * c:min((t + 1) * c, s_last)]]
-        aux["ep_chunks"] = top
-        return torch.cat(pieces, 1), aux, loss
+        return torch.cat(pieces, 1)
 
     # ------------------------------------------------------------------
     def _segment_inputs(self, emb, bounds, i, P, raw_prefix=None, trailing=True, p_end=None, with_gap=False):
@@ -441,8 +514,11 @@ class HMT(nn.Module):
             raw_prefix = None
             if last and cfg.episodic_topk > 0 and i > 0:
                 with _ph("fwd/episodic"):
+                    pe_ = min(p_end, e) if p_end is not None else e
+                    fixed = max(cfg.num_mem, 0) + min(cfg.num_sensory, s) + max(0, pe_ - s)
                     raw_prefix, ep_aux, ep_loss = self.episodic(emb, S[:, -1], torch.cat(keys, 1) if keys else None,
-                                                                s, evidence, p_end, akeys)
+                                                                s, evidence, p_end, akeys, fixed_tokens=fixed,
+                                                                mem_bytes=self._nbytes(cache) // max(B, 1))
                 aux.update(ep_aux)
                 if ep_loss is not None and self.training and cfg.episodic_loss > 0:
                     extra_loss.append(cfg.episodic_loss * ep_loss)
@@ -579,10 +655,12 @@ class HMT(nn.Module):
                 n_raw = 0
                 raw_b = None
                 if last and cfg.episodic_topk > 0:
+                    fixed = max(cfg.num_mem, 0) + min(k_sens, s_) + max(0, min(samples[b]["prompt_len"], e_) - s_)
                     raw, ep_aux, ep_loss = self.episodic(embs[b][None], S[b:b + 1, -1],
                                                          torch.cat(keys[b], 0)[None] if keys[b] else None, s_,
                                                          samples[b].get("evidence"), samples[b]["prompt_len"],
-                                                         akeys[b] if akeys is not None else None)
+                                                         akeys[b] if akeys is not None else None, fixed_tokens=fixed,
+                                                         mem_bytes=self._nbytes(cache) // max(B, 1))
                     raw_b = raw[0]
                     if cfg.episodic_place != "before_query":
                         parts.append(raw_b)

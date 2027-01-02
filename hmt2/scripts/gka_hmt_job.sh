@@ -7,7 +7,9 @@
 #SBATCH -o /home/oswaldhe/hmt_work/logs/slurm/%x-%j.out
 # HMT v2.2 (pre-registered) on the primed GKA model; probe heads read from the rule-based selection (gka_heads_job.sh)
 source /home/oswaldhe/HMT-pytorch/hmt2/env.sh; cd $HMT_ROOT
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# default allocator: expandable_segments + multi-process RCCL made GEMMs ~5x slower (EXPERIMENTS.md, 2027-01-02);
+# runs before 2027-01-02 used expandable_segments:True (identical math, ~3x slower)
+unset PYTORCH_CUDA_ALLOC_CONF
 HEADS=$(python -c "import json; print(json.load(open('$HMT_WORK/results/probe_heads_gka.json'))['chosen_heads'])")
 echo "GKA probe heads: $HEADS"
 python hmt2/scripts/wait_gpus.py ${WAIT_GPUS_S:-900} || exit 1

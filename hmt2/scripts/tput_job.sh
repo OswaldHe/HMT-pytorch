@@ -8,7 +8,9 @@
 # 4B training-throughput attribution: a few real train.py steps per configuration on the same seeded samples
 # (timing only; throwaway runs tput_*, checkpoints deleted afterwards).
 source /home/oswaldhe/HMT-pytorch/hmt2/env.sh; cd $HMT_ROOT
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# default allocator: expandable_segments + multi-process RCCL made GEMMs ~5x slower (EXPERIMENTS.md, 2027-01-02);
+# runs before 2027-01-02 used expandable_segments:True (identical math, ~3x slower)
+unset PYTORCH_CUDA_ALLOC_CONF
 HEADS=$(python -c "import json; print(json.load(open('$HMT_WORK/results/probe_heads_q4b.json'))['chosen_heads'])")
 COMMON="--backbone Qwen/Qwen3.5-4B-Base --data $HMT_WORK/data/train/Qwen__Qwen3.5-0.8B-Base_L16384 --lora_r 16 --lora_alpha 32
   --steps ${TPUT_STEPS:-5} --global_bs 8 --lr 1e-4 --hmt_lr 2e-4 --eval_every 1000 --log_every 1 --val_limit 1 --summary_mb 4"

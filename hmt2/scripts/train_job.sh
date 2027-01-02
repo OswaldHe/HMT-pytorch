@@ -8,7 +8,9 @@
 #SBATCH -o /home/oswaldhe/hmt_work/logs/slurm/%x-%j.out
 source /home/oswaldhe/HMT-pytorch/hmt2/env.sh
 cd $HMT_ROOT
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# default allocator: expandable_segments + multi-process RCCL made GEMMs ~5x slower (EXPERIMENTS.md, 2027-01-02);
+# runs before 2027-01-02 used expandable_segments:True (identical math, ~3x slower)
+unset PYTORCH_CUDA_ALLOC_CONF
 NG=${NGPU:-${SLURM_GPUS_ON_NODE:-$(echo ${ROCR_VISIBLE_DEVICES:-0,1,2,3} | tr ',' '\n' | wc -l)}}  # GPUs in the allocation
 python hmt2/scripts/wait_gpus.py ${WAIT_GPUS_S:-900} || exit 1
 PORT=$((29500 + RANDOM % 1000))
