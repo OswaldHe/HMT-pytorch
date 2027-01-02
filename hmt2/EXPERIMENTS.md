@@ -557,3 +557,24 @@ Goal check after round 1: HMT only ties memory-matched SWA on LongBench; trainin
   ms/call), copies and elementwise ops are unchanged -> compute-bound kernels slow down when >1 GPU on the node is
   busy (suspect clock/power throttling). Diagnostic job queued (2 independent processes vs DDP vs allocator / OMP
   settings, with rocm-smi clock / power / temperature sampling).
+- e_confirm2 acceptance (pre-registered 12791bc; each arm evaluated once): q4b_hmt_v22_L4k 42.87, q4b_hmt_v22 42.84,
+  q4b_swa6k_ft 45.30 (SWA-8K pending at writing). Primary L4k - SWA-6K = -2.43 [-4.87, +0.01] (10k resamples) ->
+  'tie' under the pre-registered rule, negative point estimate; 4-8K -4.83 [-9.52, -0.28], >=8K -4.99 [-9.31, -0.72].
+  Per task: passage_retrieval -13.3, passage_count -8.3, hotpotqa -6.7, 2wikimqa -4.8 (fewer re-read chunks hurt
+  evidence retrieval), samsum +8.6, gov_report +2.1. The dev gain (+2.4 / +2.9) did not replicate: selection noise over
+  ~8 settings on 731 tuning items. Candidate NOT adopted. Across the three LongBench-E splits v2.2 - SWA-6K is
+  consistently negative on code completion (lcc -6.4 / -8.2 / -7.1, repobench-p -5.8 / -3.5 / -4.1) and
+  passage_count, consistently positive on summarization (gov_report, multi_news, samsum): at an equal KV budget, a 2K
+  contiguous segment + re-read chunks loses to a 6K contiguous window where local context dominates; L4k moved along
+  exactly this trade-off (code recovered, retrieval QA lost).
+- summary_grad (new opt-in flag; default True = v2.2). tests/test_summary_grad.py (0.8B, 4 real samples): forward
+  bit-identical (max |loss diff| 0.0), Wq / Wk / memory-parameter gradients identical, only the summary prompt and the
+  backbone's summary-path gradient change (|bb grad| 61.56 -> 60.70); 19.7 s -> 12.7 s (-35%). 4B LoRA, one GPU, same
+  samples, bracketed v22 / nosg / v22: 21.82 / 17.61 / 21.85 s per step (1299 / 1610 / 1298 tok/s; backward 15.1 ->
+  10.9 s; peak 26.6 -> 25.1 GB): -19% step time; HMT / SWA-6K per-token cost 1.63x -> 1.31x.
+- Fast recipe (declared before training): q4b_hmt_fast = v2.2 recipe with summary_grad false and 125 steps (the same
+  first 2000 samples in the same order; v2.2's validation was flat between step 125 and 250: LongAlign loss 0.971 vs
+  0.954, synth exact 0.875 / 0.792 at 16K / 32K at both). Acceptance as a training-cost result, on tuning splits only,
+  vs q4b_hmt_v22: non-inferior if (a) RULER dev average over 16K / 64K / 128K is within 2.0 points of v2.2's (98.1 /
+  98.1 / 92.5 -> 96.2) and (b) the paired LongBench-E difference (fast - v2.2) on dev_small + e_dev2 (731 items) has a
+  95% CI lower bound > -2.0. Wall-clock and GPU-hours reported either way; headline models unchanged.

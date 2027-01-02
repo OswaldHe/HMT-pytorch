@@ -69,8 +69,10 @@ STATE_ARM = {"q08_hmt_v22_L2k": ("qwen08", "hmt_v22"), "q08_hmt_v22_lite": ("qwe
              "q08_swa2k_ft": ("qwen08", "swa2k"), "q08_base_ft_swa16k": ("qwen08", "swa16k"),
              "q08_base_ft_full": ("qwen08", "full_attention"), "q4b_hmt_v22": ("q4b", "hmt_v22"),
              "q4b_hmt_v24": ("q4b", "hmt_v24"), "q4b_swa6k_ft": ("q4b", "swa6k"), "q4b_swa8k_ft": ("q4b", "swa8k"),
-             "q4b_base_ft": ("q4b", "full_attention"), "gdn_hmt_v22": ("gdn", "gdn_hmt_v22"), "gdn_base_ft": ("gdn", "gdn")}
+             "q4b_base_ft": ("q4b", "full_attention"), "gdn_hmt_v22": ("gdn", "gdn_hmt_v22"), "gdn_base_ft": ("gdn", "gdn"),
+             "q4b_hmt_v22_L4k": ("q4b", "hmt_v22_L4k_t8")}
 POSTHOC = {"q4b_hmt_v24"}  # post-hoc, design informed by e_test (see preregistered.json _note_q4b_hmt_v24*)
+ROUND2 = {"q4b_hmt_v22_L4k"}  # round-2 setting: pre-registered for e_confirm2 only; every other split is a second look
 
 
 def state_mb(run, L):
@@ -91,7 +93,9 @@ def state_mb(run, L):
     return None
 
 
-def disp(name):
+def disp(name, primary=False):
+    if name in ROUND2:
+        return name + ("" if primary else " (round 2, second look)")
     return name + (" (post-hoc)" if name in POSTHOC else "")
 
 
@@ -243,7 +247,7 @@ def main():
                                                r["length"])
         return out
 
-    def paired(a_, b_, lo=0, hi=10 ** 9):
+    def paired(a_, b_, lo=0, hi=10 ** 9, nb=1000):
         """task-averaged paired difference (points) with a 95% bootstrap CI, items with lo <= length < hi"""
         tasks = sorted(set(a_) & set(b_))
         diff = {}
@@ -254,8 +258,8 @@ def main():
         rng = random.Random(0)
         pt = 100 * sum(sum(v) / len(v) for v in diff.values()) / len(diff)
         bo = sorted(100 * sum(sum(rng.choice(v) for _ in v) / len(v) for v in diff.values()) / len(diff)
-                    for _ in range(1000))
-        return f"{pt:+.2f} [{bo[25]:+.2f}, {bo[974]:+.2f}]"
+                    for _ in range(nb))
+        return f"{pt:+.2f} [{bo[int(0.025 * nb)]:+.2f}, {bo[int(0.975 * nb) - 1]:+.2f}]"
 
     for sub, v1, title in [("longbench", True, "LongBench (English, 16 tasks; contaminated items excluded)"),
                            ("longbench_e", False, "LongBench-E fresh test split e_test (12 tasks, 881 items: 25 per "
@@ -264,7 +268,13 @@ def main():
                            ("longbench_e_confirm", False, "LongBench-E confirmation split e_confirm (10 tasks x 3 buckets "
                                                           "x 20 = 600 fresh dev-pool items sharing no item, document or "
                                                           "question with dev_small / e_test; pre-registered for the "
-                                                          "post-hoc v2.4 before any v2.4 result)")]:
+                                                          "post-hoc v2.4 before any v2.4 result)"),
+                           ("longbench_e_confirm2", False, "LongBench-E round-2 acceptance split e_confirm2 (9 tasks x 3 "
+                                                           "buckets x 20 = 539 fresh dev-pool items sharing no item, "
+                                                           "document or question with dev_small / e_test / e_confirm; "
+                                                           "frozen before any round-2 experiment; pre-registered for "
+                                                           "q4b_hmt_v22_L4k before any e_confirm2 result; 10k bootstrap "
+                                                           "resamples)")]:
         lb = {}
         for f in sorted(glob.glob(os.path.join(RES, sub, "*", "scores.json"))):
             name = os.path.basename(os.path.dirname(f))
@@ -273,11 +283,13 @@ def main():
         if not lb:
             continue
         bk = [] if v1 else ["0-4k", "4-8k", "8-infk"]
+        prim = sub == "longbench_e_confirm2"
+        nb = 10000 if prim else 1000
         md += [f"## {title}", "",
                "| model | " + " | ".join(LB_CATS) + " | avg |" + "".join(f" {b} words |" for b in bk),
                "|---|" + "---|" * (len(LB_CATS) + 1 + len(bk))]
         for name, v in lb.items():
-            md.append(f"| {disp(name)} | " + " | ".join(
+            md.append(f"| {disp(name, prim)} | " + " | ".join(
                       (f"{v['categories'][c]:.2f}" if c in v['categories'] and v['categories'][c] == v['categories'][c]
                        else "—") for c in LB_CATS)
                       + f" | {v['avg']:.2f} |" + "".join(f" {v.get('buckets', {}).get(b, float('nan')):.2f} |" for b in bk))
@@ -291,16 +303,16 @@ def main():
                 for b in bs:
                     if backbone_of(h) != backbone_of(b):
                         continue
-                    line = f"* {disp(h)} - {b}: {paired(items[h], items[b])}"
+                    line = f"* {disp(h, prim)} - {b}: {paired(items[h], items[b], nb=nb)}"
                     if not v1:
-                        line += " | " + " / ".join(paired(items[h], items[b], lo, hi)
+                        line += " | " + " / ".join(paired(items[h], items[b], lo, hi, nb=nb)
                                                   for lo, hi in [(0, 4000), (4000, 8000), (8000, 10 ** 9)])
                     md.append(line)
-            for h in [n for n in hm if n in POSTHOC]:  # post-hoc variant vs the pre-registered HMT of its backbone
-                for h2 in [n for n in hm if n not in POSTHOC and backbone_of(n) == backbone_of(h)]:
-                    line = f"* {disp(h)} - {h2}: {paired(items[h], items[h2])}"
+            for h in [n for n in hm if n in POSTHOC | ROUND2]:  # variant vs the pre-registered HMT of its backbone
+                for h2 in [n for n in hm if n not in POSTHOC | ROUND2 and backbone_of(n) == backbone_of(h)]:
+                    line = f"* {disp(h, prim)} - {h2}: {paired(items[h], items[h2], nb=nb)}"
                     if not v1:
-                        line += " | " + " / ".join(paired(items[h], items[h2], lo, hi)
+                        line += " | " + " / ".join(paired(items[h], items[h2], lo, hi, nb=nb)
                                                   for lo, hi in [(0, 4000), (4000, 8000), (8000, 10 ** 9)])
                     md.append(line)
     for tag, title in [("qwen08", "Qwen3.5-0.8B"), ("q4b", "Qwen3.5-4B"), ("gdn", "GDN-1.3B")]:

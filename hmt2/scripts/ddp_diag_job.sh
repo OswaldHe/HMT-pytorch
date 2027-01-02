@@ -24,9 +24,13 @@ SMI=$!
 echo "=== idle"; sleep 1
 # A: two independent single-process runs at the same time (no DDP, no communication)
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+if [[ " ${DIAG:-A B C D} " == *" A "* ]]; then
 HIP_VISIBLE_DEVICES=0 torchrun --nproc_per_node 1 --master_port $(port) -m hmt2.train $COMMON --global_bs 2 --run diag_A0 > $HMT_WORK/logs/diag_A0.log 2>&1 &
+PA=$!
 HIP_VISIBLE_DEVICES=1 torchrun --nproc_per_node 1 --master_port $(port) -m hmt2.train $COMMON --global_bs 2 --run diag_A1 > $HMT_WORK/logs/diag_A1.log 2>&1 &
-wait; echo "=== A (2 independent procs)"; show A0; show A1
+PB=$!
+wait $PA $PB; echo "=== A (2 independent procs)"; show A0; show A1  # (not a bare wait: the SMI loop never ends)
+fi
 # B: DDP, default caching allocator (no expandable segments)
 PYTORCH_CUDA_ALLOC_CONF= torchrun --nproc_per_node 2 --master_port $(port) -m hmt2.train $COMMON --global_bs 4 --run diag_B > $HMT_WORK/logs/diag_B.log 2>&1
 echo "=== B (DDP, expandable_segments off)"; show B

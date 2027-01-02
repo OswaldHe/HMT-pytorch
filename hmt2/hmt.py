@@ -60,6 +60,9 @@ class HMTConfig:
     recall_cache: int = 400
     recall_dim: int = 0          # 0 -> hidden size
     summary_frac: float = 0.5
+    summary_grad: bool = True    # False: the representation-extraction pass runs without autograd (training speed:
+                                 # no backward / recompute over the summary tokens; S still trains Wq / Wk). Inference
+                                 # is unaffected (it never builds a graph).
     min_first_seg: int = 128     # a first (partial) segment shorter than this is merged into the next one
     # ---- v2 extensions ----
     mem_norm: bool = False
@@ -247,11 +250,12 @@ class HMT(nn.Module):
         j_half = max(1, int(round(L * cfg.summary_frac)))
         mids = bounds[1:-1] if cfg.query_full else bounds[1:]
         out = []
-        for a in range(0, len(mids), mb):
-            out.append(self.summarize(emb, mids[a:a + mb], j_half))
-        if cfg.query_full:
-            s, e = bounds[-1]
-            out.append(self.summarize(emb, [bounds[-1]], min(L, e - s)))
+        with contextlib.nullcontext() if cfg.summary_grad else torch.no_grad():
+            for a in range(0, len(mids), mb):
+                out.append(self.summarize(emb, mids[a:a + mb], j_half))
+            if cfg.query_full:
+                s, e = bounds[-1]
+                out.append(self.summarize(emb, [bounds[-1]], min(L, e - s)))
         return torch.cat(out, 1)
 
     def recall_scores(self, S, cache):
@@ -530,7 +534,7 @@ class HMT(nn.Module):
         Tq = self.sum_prompt.to(dt)[None]
         S = torch.zeros(B, n_seg - 1, self.d, device=dev, dtype=dt) if cfg.recall else None
         if cfg.recall:
-          with _ph("fwd/summaries"):
+          with _ph("fwd/summaries"), (contextlib.nullcontext() if cfg.summary_grad else torch.no_grad()):
             if mids:
                 xs = torch.stack([embs[b][bl[b][i][0]:bl[b][i][0] + j_half] for b in range(B) for i in mids])
                 h, _ = self.bb.hidden(inputs_embeds=torch.cat([Tq.expand(xs.shape[0], 1, -1), xs, Tq.expand(xs.shape[0], 1, -1)], 1))

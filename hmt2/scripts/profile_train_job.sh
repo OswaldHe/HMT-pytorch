@@ -24,9 +24,12 @@ run() { name=$1; shift
   grep -A 52 "^KPROFILE self" $HMT_WORK/logs/prof_$name${TAG}.log | cut -c1-220
   rm -rf $HMT_WORK/ckpt/prof_$name${TAG}
 }
+[ -n "$RUN_TEST" ] && python hmt2/tests/test_summary_grad.py 2>&1 | grep -vE "Warning|warn\(" | tail -5
 for c in ${PROF_CONFIGS:-v22 swa6k v22_nogc}; do
   case $c in
     v22) run v22 $HMT;;
+    v22b) run v22b $HMT;;
+    v22_nosg) run v22_nosg $HMT --hmt.summary_grad false;;
     v22_nogc) run v22_nogc $HMT --no_gc;;
     swa6k) run swa6k --mode base --swa_window 6144;;
   esac
