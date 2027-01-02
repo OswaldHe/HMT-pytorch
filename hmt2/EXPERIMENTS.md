@@ -627,3 +627,9 @@ Goal check after round 1: HMT only ties memory-matched SWA on LongBench; trainin
 - L4k second looks (post-hoc, labelled; the candidate was already rejected): e_test 51.28, L4k - SWA-6K -0.67 [-2.59,
   +1.26], L4k - v2.2 +0.36 [-1.33, +2.07]; e_confirm 46.69, L4k - SWA-6K -1.39 [-3.70, +0.90], L4k - v2.2 -1.29 [-3.49,
   +0.84] (>=8K -4.36 [-7.73, -0.99]). Consistent with e_confirm2: no gain over v2.2, still at or below SWA-6K.
+- Measured state of the budget (bench_efficiency, q4b_budget.json, same run as SWA-6K): hmt_v22_b6144 257 / 251 / 255
+  / 252 / 251 MB at 8K / 16K / 32K / 64K / 128K vs SWA-6K 253 (v2.2 in the same run: 203 / 205 / 216 / 218 / 222).
+  The analytic accounting is <= 6144 KV tokens, but the measured state is up to +1.6% over SWA-6K (8K): allocator
+  rounding and buffers outside the accounting (e.g. the conv-state copies of make_cache). Within the 2% tolerance used
+  for every table; reported as "matched (+1.6% at 8K)", not "<=". Latency 3.8 / 5.1 / 7.9 / 13.6 / 24.8 s vs v2.2
+  3.2 / 4.9 / 7.7 / 13.2 / 24.6 s (longer final pass).
