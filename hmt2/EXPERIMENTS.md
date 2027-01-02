@@ -462,3 +462,18 @@ Verdict: no reward hacking, leakage or lexical retrieval; budget-matched trainin
   26.5 GB/GPU on 4 GPUs.
 - v2.4 training done (8h30m, 4 GPUs). Final val vs v2.2 final: LongAlign loss 0.952 vs 0.954; PG19 8K/16K/32K
   2.392/2.419/2.442 vs 2.436/2.453/2.484; synth exact 8K/16K/32K 0.979/0.896/0.792 vs 0.917/0.875/0.792.
+
+### Final round-1 results (2027-01-02 02:40)
+- Post-hoc v2.4 (4K segment / 8 re-read chunks, trained from scratch) FAILED its pre-registered e_confirm test:
+  e_confirm 43.27 vs SWA-6K 48.09 (-4.81 [-7.48,-2.46]) and v2.2 47.98 (-4.71); also below v2.2 on e_test (48.71 vs
+  50.92), LongBench v1 (41.55 vs 45.28) and RULER (128K 75.8 vs 92.5). Not adopted; v2.2 stays the model.
+  Lesson: the dev_small proxy (the v2.2 checkpoint run at inference with a 4K segment) does not predict a model
+  trained that way -- with 8 instead of 24 re-read chunks the trained probe/readers lose long-range recall (>=8K
+  bucket on e_confirm -8.3 vs v2.2; RULER 64K 76 vs 97). v2.4 also has a larger transient peak (4.24 vs 2.30 GB at 128K,
+  4K-token quadratic segments) and 275 vs 258 MB state.
+- e_confirm (fresh) re-measure of the pre-registered v2.2: -0.10 [-2.60,+2.29] vs SWA-6K, -0.86 [-3.41,+1.79] vs
+  SWA-8K -> 4B LongBench: tie with memory-matched SWA (v1 +0.77 ns, e_test -1.04 ns, e_confirm -0.10 ns).
+- Pre-registered LongBench-E e_test, 0.8B: v2.2 29.68, lite 29.07, SWA-8K 29.91, full 28.93 -> v2.2 - SWA-8K -0.23
+  [-2.01,+1.41]: the LongBench v1 win (+1.44) did not replicate. 4B full attention e_test 56.06 (HMT -5.15).
+- Round-1 conclusion: HMT v2.2 clearly beats memory-matched SWA (Qwen 0.8B/4B) and the SSM itself (GDN/KDA/GKA) on
+  RULER beyond the window; on LongBench it ties memory-matched SWA and trails larger-state SWA / full attention at 4B.

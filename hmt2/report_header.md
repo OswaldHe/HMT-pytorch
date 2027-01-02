@@ -1,6 +1,54 @@
 ## Scope of the claims
 
-_Filled in when the last pre-registered results are in; see the tables below._
+All numbers below are paired differences on the same held-out items, with 95% bootstrap CIs, taken from the tables
+further down. "Memory-matched" means equal persistent inference state. The pre-registered HMT model is **v2.2** at
+every size.
+
+**Where HMT is better: RULER NIAH beyond the attention window**
+- **Qwen3.5-4B vs SWA-6K** (state within 2%):
+  - 4K: +0.1
+  - 16K / 64K / 128K: +59.9 / +89.6 / +88.0
+- **Qwen3.5-0.8B, memory-capped v2.2-lite vs SWA-8K:**
+  - up to 64K, where lite holds at most SWA-8K's state: +40.1 / +52.0 / +53.8 at 16K / 32K / 64K
+  - 128K, where lite holds 6% more state: +68.7
+- **SSMs vs the same SSM fine-tuned on the same data and steps:**
+  - 128K gains: +35.6 (GDN), +24.1 (KDA), +22.6 (GKA)
+  - significant from 16K on for all three; at 8K significant for KDA and GKA, marginal for GDN (+2.8 [+0.3, +5.4])
+  - GDN loses at 4K: -2.9 [-5, -1]
+
+**Where HMT ties memory-matched SWA: LongBench (natural tasks)**
+- **4B, v2.2 vs SWA-6K:**
+  - LongBench v1: +0.77 [-0.36, +1.87]
+  - LongBench-E e_test: -1.04 [-3.26, +1.07], including a significant loss in the 4-8K bucket, -3.48 [-7.15, -0.07]
+  - fresh e_confirm: -0.10 [-2.60, +2.29]
+- **0.8B, v2.2 vs SWA-8K:**
+  - LongBench v1: +1.44 [+0.59, +2.31]
+  - LongBench-E e_test: -0.23 [-2.01, +1.41], so the v1 win did not replicate
+
+**Where HMT loses**
+- **4B vs SWA-8K (25% more state):**
+  - LongBench v1: -1.51 [-2.59, -0.45]
+  - e_test: -4.16 [-6.14, -2.09]
+  - e_confirm: -0.86 [-3.41, +1.79], not significant
+- **vs full attention** (not a target of this study; reported for reference):
+  - 4B: LongBench v1 -5.47, e_test -5.15, RULER at 128K -6.0
+  - 0.8B: RULER at 128K -12.4; LongBench ties (v1 +0.42, e_test +0.75)
+
+**The post-hoc v2.4 failed and was not adopted.** v2.4 used a 4K local segment and 8 re-read chunks. It was chosen on
+dev_small, using an inference-only proxy on the v2.2 checkpoint. Trained from scratch, it lost its pre-registered
+acceptance test on e_confirm:
+- vs SWA-6K: -4.81 [-7.48, -2.46]
+- vs v2.2: -4.71 [-7.01, -2.37]
+
+It was also worse than v2.2 on e_test (-2.20), LongBench v1 (-3.73) and RULER at 128K (75.8 vs 92.5).
+
+**Efficiency, 4B at 128K (MI210):**
+
+| model | persistent state | prefill + decode time | peak memory |
+|---|---|---|---|
+| HMT v2.2 | 0.26 GB | 25.6 s | 2.30 GB |
+| full attention | 4.35 GB | 47.3 s | 10.15 GB |
+| SWA-6K | 0.25 GB | 19.8 s | 1.19 GB |
 
 ## Disclosures
 

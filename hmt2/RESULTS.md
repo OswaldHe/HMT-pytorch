@@ -2,7 +2,55 @@
 
 ## Scope of the claims
 
-_Filled in when the last pre-registered results are in; see the tables below._
+All numbers below are paired differences on the same held-out items, with 95% bootstrap CIs, taken from the tables
+further down. "Memory-matched" means equal persistent inference state. The pre-registered HMT model is **v2.2** at
+every size.
+
+**Where HMT is better: RULER NIAH beyond the attention window**
+- **Qwen3.5-4B vs SWA-6K** (state within 2%):
+  - 4K: +0.1
+  - 16K / 64K / 128K: +59.9 / +89.6 / +88.0
+- **Qwen3.5-0.8B, memory-capped v2.2-lite vs SWA-8K:**
+  - up to 64K, where lite holds at most SWA-8K's state: +40.1 / +52.0 / +53.8 at 16K / 32K / 64K
+  - 128K, where lite holds 6% more state: +68.7
+- **SSMs vs the same SSM fine-tuned on the same data and steps:**
+  - 128K gains: +35.6 (GDN), +24.1 (KDA), +22.6 (GKA)
+  - significant from 16K on for all three; at 8K significant for KDA and GKA, marginal for GDN (+2.8 [+0.3, +5.4])
+  - GDN loses at 4K: -2.9 [-5, -1]
+
+**Where HMT ties memory-matched SWA: LongBench (natural tasks)**
+- **4B, v2.2 vs SWA-6K:**
+  - LongBench v1: +0.77 [-0.36, +1.87]
+  - LongBench-E e_test: -1.04 [-3.26, +1.07], including a significant loss in the 4-8K bucket, -3.48 [-7.15, -0.07]
+  - fresh e_confirm: -0.10 [-2.60, +2.29]
+- **0.8B, v2.2 vs SWA-8K:**
+  - LongBench v1: +1.44 [+0.59, +2.31]
+  - LongBench-E e_test: -0.23 [-2.01, +1.41], so the v1 win did not replicate
+
+**Where HMT loses**
+- **4B vs SWA-8K (25% more state):**
+  - LongBench v1: -1.51 [-2.59, -0.45]
+  - e_test: -4.16 [-6.14, -2.09]
+  - e_confirm: -0.86 [-3.41, +1.79], not significant
+- **vs full attention** (not a target of this study; reported for reference):
+  - 4B: LongBench v1 -5.47, e_test -5.15, RULER at 128K -6.0
+  - 0.8B: RULER at 128K -12.4; LongBench ties (v1 +0.42, e_test +0.75)
+
+**The post-hoc v2.4 failed and was not adopted.** v2.4 used a 4K local segment and 8 re-read chunks. It was chosen on
+dev_small, using an inference-only proxy on the v2.2 checkpoint. Trained from scratch, it lost its pre-registered
+acceptance test on e_confirm:
+- vs SWA-6K: -4.81 [-7.48, -2.46]
+- vs v2.2: -4.71 [-7.01, -2.37]
+
+It was also worse than v2.2 on e_test (-2.20), LongBench v1 (-3.73) and RULER at 128K (75.8 vs 92.5).
+
+**Efficiency, 4B at 128K (MI210):**
+
+| model | persistent state | prefill + decode time | peak memory |
+|---|---|---|---|
+| HMT v2.2 | 0.26 GB | 25.6 s | 2.30 GB |
+| full attention | 4.35 GB | 47.3 s | 10.15 GB |
+| SWA-6K | 0.25 GB | 19.8 s | 1.19 GB |
 
 ## Disclosures
 
@@ -141,6 +189,7 @@ Persistent inference state, HMT / baseline (MB; measured at the nearest benchmar
 |---|---|---|---|---|---|---|
 | q4b_base_ft | a1f60d9 | 99.9 [100,100] | 99.1 [98,100] | 99.0 [98,100] | 98.5 [98,99] | 0 |
 | q4b_hmt_v22 | 3ba71f7 | 99.1 [98,100] | 98.5 [97,100] | 97.1 [95,98] | 92.5 [89,95] | 0 |
+| q4b_hmt_v24 (post-hoc) | bf0eefe | 99.2 [99,100] | 95.2 [94,97] | 76.4 [72,80] | 75.8 [72,80] | 0 |
 | q4b_swa6k_ft | d8d88fc | 99.0 [98,100] | 38.6 [33,45] | 7.5 [4,11] | 4.5 [2,7] | 0 |
 | q4b_swa8k_ft | 3ba71f7 | 99.1 [98,100] | 50.6 [44,57] | 10.6 [7,14] | 5.0 [2,8] | 0 |
 
@@ -151,13 +200,18 @@ Persistent inference state, HMT / baseline (MB; measured at the nearest benchmar
 | q4b_hmt_v22 - q4b_base_ft | -0.8 [-1,-0] | -0.6 [-2,+1] | -1.9 [-4,-0] | -6.0 [-9,-3] |
 | q4b_hmt_v22 - q4b_swa6k_ft | +0.1 [-1,+1] | +59.9 [+54,+66] | +89.6 [+86,+93] | +88.0 [+84,+92] |
 | q4b_hmt_v22 - q4b_swa8k_ft | +0.0 [-1,+1] | +47.9 [+42,+54] | +86.5 [+82,+90] | +87.5 [+83,+92] |
+| q4b_hmt_v24 (post-hoc) - q4b_base_ft | -0.6 [-1,-0] | -3.9 [-6,-2] | -22.6 [-27,-19] | -22.8 [-26,-19] |
+| q4b_hmt_v24 (post-hoc) - q4b_swa6k_ft | +0.2 [-0,+1] | +56.6 [+50,+63] | +68.9 [+63,+74] † | +71.2 [+66,+76] † |
+| q4b_hmt_v24 (post-hoc) - q4b_swa8k_ft | +0.1 [-1,+1] | +44.6 [+38,+51] | +65.8 [+60,+71] | +70.8 [+66,+76] |
 
 Persistent inference state, HMT / baseline (MB; measured at the nearest benchmarked length >= L, the 4K column uses the 8K measurement). † in the table above = the baseline holds >2% less state than HMT at that length.
 
 | pair | 4K | 16K | 64K | 128K |
 |---|---|---|---|---|
-| q4b_hmt_v22 / q4b_swa6k_ft | 227 / 253 | 230 / 253 | 246 / 253 | 258 / 253 |
-| q4b_hmt_v22 / q4b_swa8k_ft | 227 / 320 | 230 / 320 | 246 / 320 | 258 / 320 |
+| q4b_hmt_v22 / q4b_swa6k_ft | 238 / 253 | 241 / 253 | 254 / 253 | 258 / 253 |
+| q4b_hmt_v22 / q4b_swa8k_ft | 238 / 320 | 241 / 320 | 254 / 320 | 258 / 320 |
+| q4b_hmt_v24 (post-hoc) / q4b_swa6k_ft | 255 / 253 | 252 / 253 | 264 / 253 | 275 / 253 |
+| q4b_hmt_v24 (post-hoc) / q4b_swa8k_ft | 255 / 320 | 252 / 320 | 264 / 320 | 275 / 320 |
 
 ### backbone: gdn
 ## RULER NIAH `test2` split (50 samples/task, avg of 8 tasks, 95% CI)
@@ -191,6 +245,7 @@ Persistent inference state, HMT / baseline (MB; measured at the nearest benchmar
 | q08_swa8k_ft | 21.49 | 19.83 | 22.82 | 59.35 | 3.75 | 35.70 | 28.09 |
 | q4b_base_ft | 45.41 | 45.99 | 28.75 | 69.78 | 57.00 | 64.05 | 50.74 |
 | q4b_hmt_v22 | 41.47 | 45.45 | 27.90 | 69.43 | 23.75 | 62.10 | 45.28 |
+| q4b_hmt_v24 (post-hoc) | 39.82 | 39.66 | 27.76 | 67.78 | 18.75 | 51.11 | 41.55 |
 | q4b_swa6k_ft | 37.67 | 43.01 | 26.52 | 67.47 | 28.50 | 65.55 | 44.51 |
 | q4b_swa8k_ft | 38.55 | 45.03 | 27.13 | 70.17 | 36.25 | 66.75 | 46.79 |
 
@@ -208,19 +263,53 @@ Paired difference of the task average (same items, 95% bootstrap CI):
 * q4b_hmt_v22 - q4b_base_ft: -5.47 [-6.41, -4.49]
 * q4b_hmt_v22 - q4b_swa6k_ft: +0.77 [-0.36, +1.87]
 * q4b_hmt_v22 - q4b_swa8k_ft: -1.51 [-2.59, -0.45]
+* q4b_hmt_v24 (post-hoc) - q4b_base_ft: -9.19 [-10.08, -8.15]
+* q4b_hmt_v24 (post-hoc) - q4b_swa6k_ft: -2.96 [-3.90, -1.90]
+* q4b_hmt_v24 (post-hoc) - q4b_swa8k_ft: -5.24 [-6.29, -4.19]
+* q4b_hmt_v24 (post-hoc) - q4b_hmt_v22: -3.73 [-4.69, -2.82]
 ## LongBench-E fresh test split e_test (12 tasks, 881 items: 25 per task per length bucket, except qasper with 56 items, 6 of them >=8K; items not in LongBench v1, screened against LongAlign)
 
 | model | single-doc QA | multi-doc QA | summarization | few-shot | synthetic | code | avg | 0-4k words | 4-8k words | 8-infk words |
 |---|---|---|---|---|---|---|---|---|---|---|
+| q08_base_ft_full | 15.70 | 24.71 | 23.37 | 52.97 | 3.33 | 34.85 | 28.93 | 27.48 | 30.23 | 28.27 |
 | q08_hmt_v22_L2k | 19.12 | 27.25 | 23.62 | 53.63 | 6.67 | 30.52 | 29.68 | 28.56 | 29.63 | 29.77 |
+| q08_hmt_v22_lite | 17.41 | 24.70 | 23.49 | 54.14 | 6.67 | 29.64 | 29.07 | 28.23 | 30.10 | 28.22 |
+| q08_swa8k_ft | 16.02 | 23.58 | 24.33 | 56.66 | 5.33 | 33.20 | 29.91 | 29.94 | 30.79 | 28.18 |
+| q4b_base_ft | 51.63 | 53.80 | 29.66 | 68.26 | 64.67 | 60.04 | 56.06 | 58.03 | 53.97 | 56.39 |
 | q4b_hmt_v22 | 47.89 | 51.97 | 29.23 | 67.47 | 40.00 | 59.15 | 50.92 | 55.40 | 48.40 | 48.32 |
+| q4b_hmt_v24 (post-hoc) | 49.25 | 51.01 | 28.96 | 65.10 | 38.66 | 51.38 | 48.71 | 52.22 | 46.16 | 47.92 |
 | q4b_swa6k_ft | 48.86 | 49.02 | 27.44 | 63.44 | 50.67 | 65.00 | 51.95 | 56.37 | 51.88 | 47.29 |
 | q4b_swa8k_ft | 48.49 | 53.36 | 28.70 | 66.44 | 58.66 | 65.83 | 55.08 | 59.33 | 53.70 | 51.84 |
 
 Paired difference of the task average (same items, 95% bootstrap CI); overall, then per length bucket <4K / 4-8K / >=8K words:
 
+* q08_hmt_v22_L2k - q08_base_ft_full: +0.75 [-0.90, +2.26] | +1.08 [-1.80, +3.94] / -0.60 [-3.52, +2.37] / +1.49 [-1.40, +4.42]
+* q08_hmt_v22_L2k - q08_swa8k_ft: -0.23 [-2.01, +1.41] | -1.39 [-3.94, +1.42] / -1.16 [-3.92, +1.95] / +1.59 [-1.30, +4.56]
+* q08_hmt_v22_lite - q08_base_ft_full: +0.14 [-1.57, +1.79] | +0.75 [-1.90, +3.47] / -0.13 [-3.10, +2.53] / -0.05 [-3.30, +3.22]
+* q08_hmt_v22_lite - q08_swa8k_ft: -0.84 [-2.63, +0.78] | -1.72 [-4.19, +0.84] / -0.69 [-3.56, +2.26] / +0.04 [-3.17, +3.04]
+* q4b_hmt_v22 - q4b_base_ft: -5.15 [-7.03, -3.33] | -2.63 [-5.78, +0.55] / -5.57 [-8.94, -2.22] / -8.06 [-12.29, -4.18]
 * q4b_hmt_v22 - q4b_swa6k_ft: -1.04 [-3.26, +1.07] | -0.97 [-4.27, +2.57] / -3.48 [-7.15, -0.07] / +1.03 [-4.10, +5.79]
 * q4b_hmt_v22 - q4b_swa8k_ft: -4.16 [-6.14, -2.09] | -3.93 [-6.95, -0.69] / -5.30 [-8.88, -1.75] / -3.52 [-8.97, +1.37]
+* q4b_hmt_v24 (post-hoc) - q4b_base_ft: -7.35 [-9.12, -5.38] | -5.81 [-8.78, -2.97] / -7.81 [-11.01, -4.86] / -8.47 [-12.08, -5.22]
+* q4b_hmt_v24 (post-hoc) - q4b_swa6k_ft: -3.24 [-5.09, -1.27] | -4.14 [-7.16, -1.17] / -5.72 [-9.12, -2.35] / +0.63 [-3.27, +4.05]
+* q4b_hmt_v24 (post-hoc) - q4b_swa8k_ft: -6.36 [-8.33, -4.35] | -7.11 [-9.94, -4.06] / -7.53 [-10.95, -3.93] / -3.92 [-7.85, -0.04]
+* q4b_hmt_v24 (post-hoc) - q4b_hmt_v22: -2.20 [-3.84, -0.30] | -3.18 [-6.36, +0.00] / -2.24 [-5.10, +0.67] / -0.40 [-4.35, +3.75]
+## LongBench-E confirmation split e_confirm (10 tasks x 3 buckets x 20 = 600 fresh dev-pool items sharing no item, document or question with dev_small / e_test; pre-registered for the post-hoc v2.4 before any v2.4 result)
+
+| model | single-doc QA | multi-doc QA | summarization | few-shot | synthetic | code | avg | 0-4k words | 4-8k words | 8-infk words |
+|---|---|---|---|---|---|---|---|---|---|---|
+| q4b_hmt_v22 | nan | 55.72 | 28.45 | 57.87 | 41.66 | 56.20 | 47.98 | 51.21 | 46.93 | 45.80 |
+| q4b_hmt_v24 (post-hoc) | nan | 45.20 | 28.45 | 52.98 | 37.50 | 52.23 | 43.27 | 49.47 | 42.81 | 37.53 |
+| q4b_swa6k_ft | nan | 48.70 | 26.91 | 57.21 | 45.84 | 61.79 | 48.09 | 52.52 | 48.69 | 43.05 |
+| q4b_swa8k_ft | nan | 49.23 | 28.09 | 56.86 | 47.50 | 62.51 | 48.84 | 53.30 | 48.20 | 45.01 |
+
+Paired difference of the task average (same items, 95% bootstrap CI); overall, then per length bucket <4K / 4-8K / >=8K words:
+
+* q4b_hmt_v22 - q4b_swa6k_ft: -0.10 [-2.60, +2.29] | -1.31 [-4.95, +2.11] / -1.75 [-6.34, +3.11] / +2.75 [-1.97, +8.09]
+* q4b_hmt_v22 - q4b_swa8k_ft: -0.86 [-3.41, +1.79] | -2.09 [-6.05, +1.71] / -1.27 [-5.56, +2.65] / +0.79 [-3.98, +5.78]
+* q4b_hmt_v24 (post-hoc) - q4b_swa6k_ft: -4.81 [-7.48, -2.46] | -3.05 [-6.91, +0.67] / -5.87 [-10.84, -1.03] / -5.52 [-10.06, -0.34]
+* q4b_hmt_v24 (post-hoc) - q4b_swa8k_ft: -5.57 [-7.96, -3.07] | -3.83 [-7.48, -0.48] / -5.39 [-9.83, -1.03] / -7.48 [-11.80, -2.90]
+* q4b_hmt_v24 (post-hoc) - q4b_hmt_v22: -4.71 [-7.01, -2.37] | -1.74 [-5.84, +2.36] / -4.12 [-8.45, -0.51] / -8.27 [-12.18, -4.87]
 
 ## Inference efficiency, Qwen3.5-0.8B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 
@@ -238,10 +327,11 @@ Paired difference of the task average (same items, 95% bootstrap CI); overall, t
 
 | model | 8K s / state GB / peak GB | 16K s / state GB / peak GB | 32K s / state GB / peak GB | 64K s / state GB / peak GB | 128K s / state GB / peak GB |
 |---|---|---|---|---|---|
-| swa8k | 2.7 / 0.32 / 1.26 | 3.7 / 0.32 / 1.57 | 6.0 / 0.32 / 1.57 | 10.7 / 0.32 / 1.57 | 20.0 / 0.32 / 1.57 |
-| swa6k | 2.6 / 0.25 / 0.96 | 3.7 / 0.25 / 1.19 | 6.1 / 0.25 / 1.19 | 10.6 / 0.25 / 1.19 | 19.8 / 0.25 / 1.19 |
-| hmt_v22 | 3.5 / 0.23 / 0.70 | 4.9 / 0.23 / 0.80 | 7.9 / 0.23 / 1.86 | 13.7 / 0.25 / 2.13 | 25.4 / 0.26 / 2.30 |
-| full_attention | 2.6 / 0.32 / 1.26 | 3.8 / 0.59 / 1.71 | 7.0 / 1.13 / 2.91 | 16.7 / 2.20 / 5.32 | 47.0 / 4.35 / 10.15 |
+| swa8k | 2.5 / 0.32 / 1.26 | 3.7 / 0.32 / 1.57 | 6.0 / 0.32 / 1.57 | 10.7 / 0.32 / 1.57 | 20.1 / 0.32 / 1.57 |
+| swa6k | 2.5 / 0.25 / 0.96 | 3.7 / 0.25 / 1.19 | 6.0 / 0.25 / 1.19 | 10.6 / 0.25 / 1.19 | 19.8 / 0.25 / 1.19 |
+| hmt_v22 | 3.5 / 0.24 / 0.75 | 4.9 / 0.24 / 0.80 | 7.8 / 0.24 / 1.86 | 13.8 / 0.25 / 2.13 | 25.6 / 0.26 / 2.30 |
+| full_attention | 2.4 / 0.32 / 1.26 | 3.7 / 0.59 / 1.71 | 7.1 / 1.13 / 2.91 | 16.9 / 2.20 / 5.32 | 47.3 / 4.35 / 10.15 |
+| hmt_v24 | 3.2 / 0.26 / 0.84 | 4.6 / 0.25 / 0.89 | 7.6 / 0.27 / 1.59 | 13.2 / 0.26 / 3.71 | 24.8 / 0.28 / 4.24 |
 
 ## Inference efficiency, GDN-1.3B (MI210, prefill + 32 decode tokens; state = memory held before decoding)
 
