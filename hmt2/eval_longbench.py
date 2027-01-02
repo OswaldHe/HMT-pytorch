@@ -55,6 +55,8 @@ def load_task(task, limit=None, split="v1"):
         keep = set(json.load(open(os.path.join(HERE, "longbench_e_devsmall.json")))["dev_small"][task])
     elif split == "e_confirm":
         keep = set(json.load(open(os.path.join(HERE, "longbench_e_confirm.json")))["confirm"][task])
+    elif split in ("e_confirm2", "e_dev2"):
+        keep = set(json.load(open(os.path.join(HERE, "longbench_e_round2.json")))[split[2:]][task])
     else:
         keep = set(e_manifest()[split[2:]][task])
     rows = []
@@ -205,10 +207,12 @@ def task_list(args):
         return args.tasks
     if args.split == "e_confirm":
         return list(json.load(open(os.path.join(HERE, "longbench_e_confirm.json")))["confirm"].keys())
+    if args.split in ("e_confirm2", "e_dev2"):
+        return list(json.load(open(os.path.join(HERE, "longbench_e_round2.json")))[args.split[2:]].keys())
     return EN_TASKS if args.split == "v1" else list(e_manifest()["test"].keys())
 
 
-REPORTABLE_SPLITS = ("v1", "e_test", "e_confirm")
+REPORTABLE_SPLITS = ("v1", "e_test", "e_confirm", "e_confirm2")
 
 
 def FINAL_REQUIRES_PREREG(args):
@@ -231,7 +235,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["run", "score"])
     p.add_argument("--tasks", nargs="+", default=None)
-    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev", "e_devsmall", "e_confirm"],
+    p.add_argument("--split", default="v1", choices=["v1", "e_test", "e_dev", "e_devsmall", "e_confirm", "e_confirm2", "e_dev2"],
                    help="v1 = LongBench; e_test / e_dev = fresh LongBench-E items (hmt2/longbench_e_manifest.json)")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--spec", default=None)
