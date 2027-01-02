@@ -624,3 +624,6 @@ Goal check after round 1: HMT only ties memory-matched SWA on LongBench; trainin
   (split, task)-stratified bootstrap. Reviewer after the iteration.
 - Infrastructure: scripts/pool_job.sh (one 4-GPU allocation: training on the 2 GPUs with the most free memory, the
   others run a file queue, scripts/enqueue.sh), scripts/train_then_eval.sh.
+- L4k second looks (post-hoc, labelled; the candidate was already rejected): e_test 51.28, L4k - SWA-6K -0.67 [-2.59,
+  +1.26], L4k - v2.2 +0.36 [-1.33, +2.07]; e_confirm 46.69, L4k - SWA-6K -1.39 [-3.70, +0.90], L4k - v2.2 -1.29 [-3.49,
+  +0.84] (>=8K -4.36 [-7.73, -0.99]). Consistent with e_confirm2: no gain over v2.2, still at or below SWA-6K.
